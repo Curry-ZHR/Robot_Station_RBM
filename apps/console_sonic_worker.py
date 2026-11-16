@@ -2,6 +2,7 @@
 from __future__ import annotations
 import argparse
 import copy
+from collections import deque
 import fcntl
 import json
 import os
@@ -14,10 +15,12 @@ import time
 import uuid
 from console_driver import SystemDriver
 from console_sonic import code_fingerprint, connection, controller_argv, endpoint
-from console_support import ConsoleError, ProcessSupervisor, age, atomic_json, now, process_identity, read_json
+from console_support import ConsoleError, ProcessSupervisor, age, atomic_json, finite, now, process_identity, read_json
 from sonic_container import inspect as inspect_controller, start as start_controller
 from sonic_feedback import SonicFeedback
 from sonic_commission import load_gate
+from console_pico import active_owner, tracking_path
+from console_dex1 import Dex1Control
 
 
 class Session:
@@ -46,6 +49,7 @@ class Session:
         self.context = self.publisher = self.upstream = self.feedback_socket = None
         self.feedback = SonicFeedback(max_age=.5)
         self.manager_started = False
+        self.dex1 = None
         self.had_input = self.had_feedback = False
         self.fault = None
         self.reason = '显式停止'
@@ -53,6 +57,7 @@ class Session:
         self.started_monotonic = time.monotonic()
         self.last_gate_check = 0
         self.manager_started_at = self.last_manager_packet = self.policy_start_at = None
+        self.tracking_history = deque(maxlen=100)
 
     def update(self, **values):
         with self.lock: self.state.update(values)
@@ -90,10 +95,10 @@ class Session:
         profile = read_json(self.app / 'static/assets/g1/profile.json')
         document = load_gate(self.directory / 'commissioning.json', self.root, self.app, self.config, profile)
         if observe:
-            from unitree_commission import inspect_hardware
-            observation = inspect_hardware(self.config, profile, seconds=1)
-            if not observation.get('stationary') or observation.get('lowstate_source_guid') != document.get('lowstate_source_guid') or observation.get('mode_machine') != document['mode_machine']:
-                raise ConsoleError('SONIC启动前唯一来源/模式/静止预检不符', 412, 'sonic_real_preflight')
+            from sonic_commission import inspect_sonic_hardware
+            observation = inspect_sonic_hardware(self.config, profile, seconds=1)
+            if observation.get('ok') is not True or observation.get('lowstate_source_guid') != document.get('lowstate_source_guid') or observation.get('mode_machine') != document['mode_machine']:
+                raise ConsoleError('SONIC启动前反馈/唯一来源/模式预检不符', 412, 'sonic_real_preflight')
         return document
 
     def reject_foreign_host(self):
@@ -109,6 +114,7 @@ class Session:
     @staticmethod
     def require_free_port(port):
         check = socket.socket()
+        check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try: check.bind(('0.0.0.0', port))
         except OSError: raise ConsoleError('端口已被其他服务占用：' + str(port), 409, 'sonic_port_conflict')
         finally: check.close()
@@ -146,6 +152,8 @@ class Session:
         for key in ('pose_endpoint', 'state_endpoint'): self.require_free_port(endpoint(self.config[key])[1])
         self.open_proxy()
         self.driver.start_probe(self.mode, start_cameras=False)
+        if self.mode == 'real':
+            self.dex1 = Dex1Control(self.config)
         if self.mode == 'sim':
             self.stage('initializing', '启动MuJoCo（无窗口，DDS仅lo）')
             env = {**os.environ, 'MUJOCO_GL': 'egl', 'OPENBLAS_NUM_THREADS': '1'}
@@ -177,6 +185,21 @@ class Session:
 
     def start_manager(self):
         import zmq
+        owner = {'run_id': self.run_id, 'pid': os.getpid(), 'start_ticks': process_identity(os.getpid())}
+        atomic_json(self.directory / 'pico-owner.json', owner)
+        # Wait until the passive reader has closed its SDK client.
+        with (self.directory.parent / 'pico-sdk.lock').open('a') as sdk_lock:
+            deadline = time.monotonic() + 8
+            while True:
+                if self.requested_stop():
+                    return
+                try:
+                    fcntl.flock(sdk_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise ConsoleError('PICO读取交接超时，请检查已有读取程序', 503, 'pico_reader_conflict')
+                    time.sleep(.05)
         allocator = socket.socket(); allocator.bind(('127.0.0.1', 0)); port = allocator.getsockname()[1]; allocator.close()
         self.upstream = self.context.socket(zmq.SUB)
         self.upstream.setsockopt(zmq.LINGER, 0)
@@ -188,7 +211,8 @@ class Session:
         self.children.start('manager', [str(self.root / '.venv_teleop/bin/python'), '-u',
             str(self.root / 'gear_sonic/scripts/pico_manager_thread_server.py'), '--input-source', 'xrt', '--manager',
             '--bind-host', '127.0.0.1', '--port', str(port), '--zmq_feedback_host', host,
-            '--zmq_feedback_port', str(feedback_port)], self.root, env=env)
+            '--zmq_feedback_port', str(feedback_port), '--station-status-file',
+            str(tracking_path(self.directory.parent, owner))], self.root, env=env)
         self.manager_started = True
         self.manager_started_at = time.monotonic()
         print('PICO Manager started; motion still requires original PICO start/mode operation.', flush=True)
@@ -206,10 +230,25 @@ class Session:
             except (ValueError, TypeError, AttributeError):
                 pass
 
+    def observe_tracking(self, pico, input_ready):
+        mono = time.monotonic()
+        body_age, heartbeat_age = age(pico.get('observed_at')), age(pico.get('heartbeat_at'))
+        observation = {'observed_at': now(), 'pico': copy.deepcopy(pico),
+            'body_age_seconds': body_age if finite(body_age) else None,
+            'heartbeat_age_seconds': heartbeat_age if finite(heartbeat_age) else None,
+            'last_manager_packet_age_seconds': None if self.last_manager_packet is None else mono - self.last_manager_packet,
+            'policy_start_age_seconds': None if self.policy_start_at is None else mono - self.policy_start_at,
+            'calibration_confirmed': self.config.get('pico_calibration_confirmed') is True,
+            'input_ready': input_ready}
+        self.tracking_history.append(observation)
+        return observation
+
     def check_stream_deadlines(self):
         mono = time.monotonic()
         if self.manager_started_at is not None:
-            if self.last_manager_packet is None and mono - self.manager_started_at > 30 or self.last_manager_packet is not None and mono - self.last_manager_packet > 1:
+            awaiting_first_packet = self.last_manager_packet is None and self.had_input and mono - self.manager_started_at > 30
+            active_stream_stalled = self.policy_start_at is not None and self.last_manager_packet is not None and mono - self.last_manager_packet > 1
+            if awaiting_first_packet or active_stream_stalled:
                 raise ConsoleError('PICO Manager输入流停止更新，正在请求SONIC停止', 503, 'sonic_input_lost')
         if self.policy_start_at is not None and not self.had_feedback and mono - self.policy_start_at > 5:
             raise ConsoleError('PICO开始指令后未收到有效控制反馈，正在请求SONIC停止', 503, 'sonic_feedback_missing')
@@ -248,25 +287,34 @@ class Session:
                     if time.monotonic() - self.started_monotonic > 180: raise ConsoleError('SONIC初始化超时', 504, 'sonic_initialization_timeout')
                     time.sleep(.02); continue
                 self.update(initialized=True)
-            telemetry = self.driver.telemetry(self.mode)
-            pico = telemetry.get('pico', {})
-            input_ready = bool(pico.get('body_ready') and age(pico.get('observed_at')) <= .5 and self.config.get('pico_calibration_confirmed') is True)
+            if not self.manager_started: self.start_manager()
+            pico = read_json(self.run_dir / 'pico_tracking.json')
+            input_ready = bool(self.last_manager_packet is not None and pico.get('body_ready') and age(pico.get('observed_at')) <= .5 and self.config.get('pico_calibration_confirmed') is True)
             self.update(input_ready=input_ready)
-            if input_ready and not self.manager_started: self.start_manager()
+            tracking = self.observe_tracking(pico, input_ready)
             if self.manager_started and not self.children.running('manager'):
                 raise ConsoleError('PICO Manager退出，正在停止SONIC', 503, 'sonic_manager_lost')
             if self.had_input and not input_ready:
+                failure = {'run_id': self.run_id, 'code': 'sonic_tracking_lost',
+                           'detected_at': now(), 'latest': tracking}
+                self.update(tracking_failure=failure)
                 raise ConsoleError('PICO身体追踪过期或标定未就绪，已阻断输入并请求SONIC停止', 503, 'sonic_tracking_lost')
             self.had_input = self.had_input or input_ready
-            if self.upstream and input_ready:
+            if self.upstream:
                 for _ in range(30):
                     if not self.upstream.poll(0): break
                     message = self.upstream.recv()
                     if len(message) <= 2 * 1024 * 1024 and message.startswith((b'command', b'planner', b'pose', b'manager_state')):
-                        self.observe_input(message)
-                        self.publisher.send(message, flags=zmq.DONTWAIT)
+                        self.last_manager_packet = time.monotonic()
+                        if input_ready:
+                            self.observe_input(message)
+                            self.publisher.send(message, flags=zmq.DONTWAIT)
             feedback = self.feedback.status()
             if feedback['valid']: self.had_feedback = True
+            if self.dex1 is not None:
+                hands = self.dex1.update(pico.get('controllers'),
+                    enabled=input_ready and feedback['valid'] and self.policy_start_at is not None)
+                self.update(grippers=hands)
             self.check_stream_deadlines()
             if self.had_feedback and (feedback['feedback_age_seconds'] is None or feedback['feedback_age_seconds'] > 1 or feedback['error']):
                 raise ConsoleError('控制序号停止前进或反馈无效，正在请求SONIC停止', 503, 'sonic_feedback_lost')
@@ -280,6 +328,12 @@ class Session:
         from gear_sonic.utils.teleop.zmq.zmq_planner_sender import build_command_message
         import zmq
         self.update(phase='stopping', message='停止转发输入，发送SONIC正常停止指令并确认进程退出', input_ready=False)
+        if self.dex1 is not None:
+            try:
+                self.dex1.disarm()
+                self.update(grippers=self.dex1.status())
+            except Exception as exc:
+                self.update(gripper_stop_error=str(exc)[:400])
         if not self.container_id: return True
         records = inspect_controller(self.container_id, self.run_id, self.argv)
         own = [row for row in records if row['owned']]
@@ -313,6 +367,8 @@ class Session:
     def cleanup(self):
         for name in ('manager', 'simulator'):
             self.children.stop(name, timeout=5)
+        if active_owner(self.directory.parent).get('run_id') == self.run_id:
+            (self.directory / 'pico-owner.json').unlink(missing_ok=True)
         if self.child:
             try: self.child.wait(timeout=3)
             except subprocess.TimeoutExpired: pass
@@ -321,6 +377,8 @@ class Session:
             for sock in (self.upstream, self.feedback_socket, self.publisher):
                 if sock is not None: sock.close(linger=0)
             self.context.term()
+        if self.dex1 is not None:
+            self.dex1.close()
 
     def run(self):
         lock = (self.directory / 'worker.lock').open('a')
@@ -345,6 +403,15 @@ class Session:
                 except Exception as exc:
                     confirmed = False
                     self.fault = {'code': 'sonic_cleanup_failed', 'message': str(exc)[:600]}
+            # Preserve the pre-cleanup observation without delaying the stop request.
+            failure = self.state.get('tracking_failure')
+            if failure:
+                try:
+                    atomic_json(self.run_dir / 'tracking_failure.json',
+                                {**failure, 'recent': list(self.tracking_history)})
+                except OSError as exc:
+                    self.update(tracking_diagnostic_error=str(exc)[:400])
+                    print('Tracking diagnostic write failed after SONIC stop attempt:', str(exc), flush=True)
             self.update(phase=('failed' if self.fault else 'stopped') if confirmed else 'fault',
                         fault=self.fault, stop_confirmed=confirmed, controller_running=bool(self.cpp_record and not controller_exited), controller_exit_confirmed=controller_exited,
                         initialized=False, input_ready=False, message=(self.fault or {}).get('message') or self.reason)

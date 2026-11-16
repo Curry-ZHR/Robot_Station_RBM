@@ -1,12 +1,46 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {emptySnapshot,normalizeSnapshot,legacySnapshot,commandAvailability,batteryReading,namedJointValues,safeMediaURL} from '../static/console-core.js';
+import {HAND_DEFS,emptySnapshot,normalizeSnapshot,legacySnapshot,commandAvailability,batteryReading,namedJointValues,safeMediaURL} from '../static/console-core.js';
 import {ConsoleAPI} from '../static/console-api.js';
 import {templateGraph,validateGraph,WorkflowRunner,executionGraph} from '../static/console-workflow.js';
 import {PlaybackController} from '../static/console-playback.js';
+import {SONIC_CONFIRMATIONS} from '../static/console-sonic-commissioning.js';
 const profile=JSON.parse(fs.readFileSync(new URL('../static/assets/g1/profile.json',import.meta.url)));
 const now=new Date().toISOString();
+test('hand selector exposes five stable choices while only Dex1 has a backend adapter',()=>{
+ assert.deepEqual(HAND_DEFS.map(row=>row.id),['dex1','dex3','inspire','wuji','sharpa']);
+ assert.deepEqual(HAND_DEFS.filter(row=>row.backend).map(row=>row.id),['dex1']);
+ const snapshot=normalizeSnapshot({...emptySnapshot(),hands:{selected:'dex1',options:{dex1:{state:'offline',backend_supported:true}}}});
+ assert.equal(snapshot.hands.options.dex1.state,'offline');
+});
+test('onsite confirmation preview saves one explicit check and makes no network requests', async () => {
+ let requests=0;
+ const api=new ConsoleAPI({profile,preview:true,mode:'real',fetchImpl:()=>{requests++;throw new Error('Unexpected network');}});
+ await api.loadSnapshot();
+ const inspection=await api.command('sonic_commissioning','inspect');
+ assert.equal(inspection.inspection.ready,true);
+ await assert.rejects(api.command('sonic_commissioning','approve',{confirmed:true,confirmations:{}}),/现场确认/);
+ assert.equal(SONIC_CONFIRMATIONS.length,1);
+ const confirmations=Object.fromEntries(SONIC_CONFIRMATIONS.map(([key])=>[key,true]));
+ await api.command('sonic_commissioning','approve',{confirmed:true,confirmations});
+ assert.equal(api.snapshot.sonic.gate.ready,true);
+ assert.equal(api.snapshot.sonic.phase,'stopped');
+ api.runtime.fault='robot-offline';
+ await assert.rejects(api.command('sonic_commissioning','approve',{confirmed:true,confirmations}),/反馈/);
+ assert.equal(requests,0);
+});
+test('live onsite confirmation uses the versioned authenticated command route', async () => {
+ let sent;
+ const api=new ConsoleAPI({profile,mode:'real',fetchImpl:async(path,options)=>{sent={path,options};return new Response('{"ok":true}');}});
+ api.snapshot={...emptySnapshot(),source:'live',backend_connected:true,revision:7,capabilities:{commands:['sonic_commissioning.inspect']}};
+ api.csrfToken='test-csrf';
+ await api.command('sonic_commissioning','inspect');
+ assert.equal(sent.path,'/api/v1/console/controller/commissioning/actions');
+ assert.equal(JSON.parse(sent.options.body).expected_revision,7);
+ assert.equal(sent.options.headers['X-Console-CSRF'],'test-csrf');
+ assert.ok(sent.options.headers['Idempotency-Key']);
+});
 function live(){const s=emptySnapshot();Object.assign(s,{source:'live',backend_connected:true,revision:23});s.robot={connected:true,observed_at:now,owner:'manual',joints:profile.body_joints.map((name,i)=>({name,position_rad:i/100}))};s.capabilities.commands=['robot.apply_pose','robot.claim','inference.start','collection.start'];s.interlocks={can_apply_pose:true,can_claim:true,can_infer:true,can_collect:true};return s;}
 test('battery is unknown without a fresh connected robot and a fresh valid sample',()=>{
  const s=live();s.battery={observed_at:now,percent:15};assert.equal(batteryReading(s).tone,'warning');

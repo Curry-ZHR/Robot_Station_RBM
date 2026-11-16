@@ -11,6 +11,8 @@
 
 「停止已确认」仅代表所托管进程退出与资源清理已确认，不能代替物理急停或证明机器人已机械静止。真机正常stop会走原C++退出/阻尼流程，其实际效果必须现场核验。若初始化期间无法处理stop，页面会显示退出未确认并阻止再次启动；真机不使用强制信号杀进程来伪装正常停止。
 
+XRoboToolkit 当前设置：Head、Controller 开启，Motion Tracker 选择 Full body，两只脚踝追踪器完成标定后开启 Send。必须关闭 **Switch w/ A Button**，避免 A 键在 ABXY/AX 操作中关闭发送。Remote Vision 是独立相机接收功能，当前没有配置视频发送服务时保持关闭。托管 Manager 以目标帧率限制待机状态发送，避免挤掉一次性开始/模式指令。
+
 ## 三层状态与反馈判据
 
 | 状态 | 实际依据 |
@@ -43,25 +45,30 @@
 
 ## 真机专项现场门槛
 
-SONIC启动会释放原运动模式、进入默认站姿，并执行Dex3手部初始化动作。因此独立SDK关节标定不能替代SONIC专项验收。没有现场批准文件时，网页真机启动保持禁用，HTTP传`confirmed_real_start:true`也不能绕过。
+SONIC启动会释放原运动模式、进入默认站姿，并执行Dex3手部初始化动作。现场操作者通过一次勾选确认启动条件。没有现场批准文件时，网页真机启动保持禁用，HTTP传`confirmed_real_start:true`也不能绕过。
 
-现场人员使用4070本地工具（不会由网页自动批准）：
+现场人员可在「SONIC 遥操作 → 真机遥操作」中，点击位于 XRoboToolkit 与 SONIC 控制器之间的「真机现场确认 → 检查并确认」。弹窗执行只读预检，显示 SDK 有效反馈、唯一反馈来源、低层控制源空闲及 SONIC 控制权交接条件的结果。机器人是否稳定静止由现场目视确认，测得的关节变化量仅供参考。勾选一次「我已确认现场条件，允许启动 SONIC」后点击「确认并保存」，后台重新预检并保存同一份本机确认记录。随后通过「启动控制器」及原有启动确认弹窗进入 SONIC。仿真页继续使用原来的三张服务卡片。
+
+终端工具也可使用同一份确认记录：
 
 ```sh
 cd /home/harry/workspace/robot_station
 /home/harry/workspace/sonic_deploy/.venv_teleop/bin/python apps/sonic_commission.py template
 /home/harry/workspace/sonic_deploy/.venv_teleop/bin/python apps/sonic_commission.py inspect
-# 实际核验并填写模板中的六项确认后，现场人员运行approve并输入程序要求的明确短语
+# 现场确认后填写 onsite_confirmed=true，运行 approve 并输入程序要求的明确短语
 /home/harry/workspace/sonic_deploy/.venv_teleop/bin/python apps/sonic_commission.py approve
 ```
 
-批准最长4小时，绑定本机、本次开机、网卡/域、模型、SDK/控制代码/策略文件、唯一LowState来源与mode_machine，文件0600；还须网页单次明确确认。工具检查机械静止、唯一LowState、无竞争LowCmd及运动服务状态；不能用编辑布尔值替代现场确认。六项分别覆盖29维未锁腰、启动站姿、增益/限位、Dex3配置、正常停止和物理急停。该授权不得打包、提交或转移。当前没有创建有效SONIC真机授权、没有执行真机动作。
+G1 已进入调试模式时，`CheckMode` 仍可能返回登记名称 `ai`。SONIC 专用预检允许这一登记值，同时核对唯一 HG LowState、有效反馈及没有其他 `rt/lowcmd` 发布者。正式启动时由原生 SONIC 在创建运动发布器之前执行 `ReleaseMode`。其他登记模式会阻止启动，独立 SDK 手动控制继续要求模式名称为空。弹窗显示实际登记名称和交接说明。
+
+批准最长4小时，绑定本机、本次开机、网卡/域、模型、SDK/控制代码/策略文件、唯一LowState来源与mode_machine，文件0600；还须网页单次明确确认。网页现场确认沿用操作授权、同源 CSRF、版本和幂等检查。工具检查有效且唯一的 LowState、无竞争 LowCmd 及运动服务交接状态；静止状态由现场人员目视确认。新记录使用 schema_version=2 与 onsite_confirmed，旧版六项确认记录仍可读取。该授权不得打包、提交或转移。当前没有创建有效SONIC真机授权、没有执行真机动作。
 
 ## API与日志
 
 - `POST /api/v1/console/services/actions`：既有命令信封，`action=start|stop`、`payload.service_id=controller`。沿用授权、CSRF、expected_revision与Idempotency-Key；真机启动另需`confirmed_real_start:true`。start返回`state:accepted`，随后轮询状态，不能把接收成功当作启动完成。
+- `POST /api/v1/console/controller/commissioning/actions`：版本化命令，`mode=real`、`action=inspect|approve`。approve 要求 `confirmed:true` 与 `confirmations:{onsite_confirmed:true}`，在全新只读预检通过后保存确认；当前有 SONIC、采集、手动或准备任务时拒绝办理。
 - `GET /api/v1/console/controller?mode=sim|real`：会话状态与start/stop阻止原因。
 - `GET /api/v1/console/controller/logs?mode=sim|real&component=...`：授权读取有界日志；component仅允许supervisor/controller/manager/simulator/preparation。
 - 快照新增`sonic`，services.controller携带同一状态；运行任务占用与真实关节owner同时更新。
 
-日志及状态位于`apps/.runtime/console/sonic-control`，每次运行单独UUID目录。停止未确认保留身份及日志，使用原停止入口可恢复核对与stop，不自动重新启动控制。OpenAPI **1.7.0，36 paths / 45 schemas**。依赖安装见[integrations/sonic](../integrations/sonic/README.md)；验证材料见[验收记录](references/sonic-controller-20261020/README.md)。
+日志及状态位于`apps/.runtime/console/sonic-control`，每次运行单独UUID目录。停止未确认保留身份及日志，使用原停止入口可恢复核对与stop，不自动重新启动控制。OpenAPI **1.9.0，37 paths / 48 schemas**。依赖安装见[integrations/sonic](../integrations/sonic/README.md)；验证材料见[验收记录](references/sonic-controller-20261020/README.md)。

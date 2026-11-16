@@ -6,7 +6,7 @@ A browser-based workstation for Unitree G1: device monitoring, SONIC service man
 
 [快速预览](#快速预览无需机器人) · [完整部署](#ubuntu-工作站部署) · [功能状态](#功能与当前状态) · [接口与开发](#接口与开发) · [操作文档](#文档导航)
 
-> 当前为开发版本。网页与离线数据链路已验证，真机动作、相机接线和 PICO 追踪仍须现场验收；任务模型推理、后台状态机执行及 `.deb` 安装包尚未交付。更新日期：2026-10-21。
+> 当前为开发版本。网页与离线数据链路已验证，真机动作、头部相机接线和 PICO 追踪仍须现场验收；任务模型推理、后台状态机执行及 `.deb` 安装包尚未交付。更新日期：2026-11-16。
 
 ![整机管理与服务启停](docs/references/service-lifecycle-20261020/services-restarted.png)
 
@@ -35,7 +35,7 @@ python3 -m http.server 18080 --bind 127.0.0.1 --directory apps/static
 | SONIC 遥操作 | SONIC 容器、XRoboToolkit PC Service / Unity 启停，仿真/真机分区 | 控制器启停、实际反馈与隔离仿真已接入；PICO/真机待现场验收 |
 | 机器人状态 | 具名关节反馈、控制源状态、DDS BMS 电量订阅 | SDK 已适配；真实反馈/BMS 主题及固件须现场核验 |
 | 全身控制 | G1 29 维滑条、三维模型、姿态库、MuJoCo 平滑目标跟踪 | 仿真已验证；独立真机输出受本地标定和授权门槛限制 |
-| 三路相机 | ROS 2 Image / CompressedImage → ZMQ → 网页预览与采集 | Domain 默认 99；实际 topic、QoS、网络与时间同步待现场确认 |
+| 三路相机 | G1机载ZMQ → 4070封装为ROS 2 Domain 99 → 本地ZMQ → 网页预览与采集 | 完整三路门槛已实现；当前两只腕部D405在线，头部相机未被G1识别，实流待恢复后验收 |
 | 数据采集 | 官方 SONIC 导出器，片段开始、保存、丢弃、结束 | 合成输入下完成真实导出器闭环；物理设备采集待验收 |
 | 数据回放 | 三路视频、状态/动作曲线、片段列表与人工评级 | 已验证；采集质量自动评分暂缓 |
 | 数据转换 | SONIC 原生 LeRobot v2.1 → HDF5，或校验后另存 LeRobot v2.1 | 已完成离线测试；不自动转换为 LeRobot v3 或 ACT 专用格式 |
@@ -50,7 +50,7 @@ python3 -m http.server 18080 --bind 127.0.0.1 --directory apps/static
 ```text
 浏览器 ── HTTP ── 4070 工作站 / Robot Station
                        ├── 网页、设备诊断、采集、回放、转换
-G1 相机 ── ROS 2 ───────┤── 图像订阅 → ZMQ → 预览 / 录制
+G1 相机 ── 机载 ZMQ ─────┤── ROS 2 Domain 99 封装 → 本地ZMQ → 预览 / 录制
 PICO ── XRoboToolkit ───┤── 人体追踪与 SONIC 遥操作接入
 G1 ── 有线 / Unitree DDS ┤── 状态与 BMS 订阅、受控动作下发
                        └── 任务模型接入（规划：HPC / 4090 / 4070）
@@ -72,7 +72,7 @@ G1 ── 有线 / Unitree DDS ┤── 状态与 BMS 订阅、受控动作下�
 | Docker、NVIDIA 驱动及对应容器运行环境 | SONIC 容器 |
 | Unitree SDK / DDS 运行依赖 | G1 状态、电池与独立关节适配 |
 | XRoboToolkit PC Service、SDK、Unity 客户端、PICO | 人体追踪和 Unity 可视化 |
-| ROS 2 Humble、`cv_bridge`、OpenCV、`sensor_msgs`、RMW | 三路图像订阅 |
+| G1机载相机服务与ZMQ；可选ROS 2 Humble / `cv_bridge` | 三路图像接入或备用ROS桥接 |
 | `uv`、`ffmpeg` / `ffprobe`、`tmux` | 独立采集环境、视频处理与 SONIC 进程管理 |
 | systemd 用户服务及用户驻留 | 工作台开机自启动 |
 
@@ -144,8 +144,9 @@ export SONIC_REPO_ROOT=/absolute/path/to/sonic_deploy
 
 - 工作站有线口可使用 `192.168.123.100/24`，与 G1 `192.168.123.164` 通信；使用前确认地址无冲突。
 - 工作站另一网口接入 PICO 所在局域网。相同 ROS Domain 不会自动打通 VLAN，仍需可达路由及 DDS 发现配置。
-- ROS 相机默认 `ROS_DOMAIN_ID=99`；Unitree DDS 默认 Domain **0**，二者分开配置。
-- 默认三路 topic 为 `/camera/{head,left_wrist,right_wrist}/image_raw`，仅是模板，须按实际发布端修改。
+- 4070将G1的三路ZMQ组合帧封装到 `ROS_DOMAIN_ID=99`；Unitree DDS 默认 Domain **0**，二者分开配置。99是工作站定义的图像域，不是G1原生相机域。
+- 默认三路topic为`/camera/{head,left_wrist,right_wrist}/image_raw`，消息类型为`CompressedImage`。同批三路使用相同时间戳，缺路、过期、重复、不同步或混批时不向Robot Station发布。
+- 更换G1时通常只修改`g1_zmq_ros2.endpoint`和必要的`camera_keys`映射；网页、录制端和Domain 99保持不变。
 - 在网页“连接与诊断”配置网卡、topic、消息类型、QoS 与地址，模板见 [console-runtime.example.json](apps/console-runtime.example.json)。
 
 默认公开 Host 为 `192.168.123.100`。换用其他工作站 IP 时，需同步调整 `~/.config/systemd/user/robot-station.service` 中的 `ROBOT_STATION_PUBLIC_HOST`，执行 `systemctl --user daemon-reload` 后重启；重新运行安装器会恢复模板值。仅设置 `DATA_PLATFORM_HOST` 不会修改该 systemd 服务。
@@ -208,6 +209,7 @@ PYTHONPATH="$PWD:$PWD/tests" .venv_collection/bin/python -m unittest discover -s
 | [后端接入](docs/data_collection_console.md) | API、ROS 图像桥、采集、回放、转换与测试 |
 | [SONIC / XR 启停](docs/service_lifecycle.md) | 停止范围、阻止条件、升级依赖与接口 |
 | [Unitree SDK 适配](docs/g1_sdk_adapter.md) | 29 关节映射、现场标定、授权和实机验收 |
+| [灵巧手适配](docs/hand_adapters.md) | Dex1当前状态检测及其他手型后续接入的三层要求 |
 | [计算与执行分工](handoff_distribution.md) | HPC / 4090 / 4070 / G1 的当前职责与目标架构 |
 | [安装包分发计划](docs/distribution_plan.md) | `.deb`、资源分发与干净环境验收要求 |
 | [开发交接](HANDOFF.md) | 最新进展、历史决策与待办，按最上方最新阶段阅读 |

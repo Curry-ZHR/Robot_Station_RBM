@@ -16,6 +16,13 @@ export const CAMERAS = [
   { id: 'left_wrist', label: '左腕相机', short: 'LEFT WRIST', icon: 'hand' },
   { id: 'right_wrist', label: '右腕相机', short: 'RIGHT WRIST', icon: 'hand' },
 ];
+export const HAND_DEFS = [
+  { id: 'dex1', label: 'Dex1', description: '双指夹爪', backend: true },
+  { id: 'dex3', label: 'Dex3', description: '三指灵巧手', backend: false },
+  { id: 'inspire', label: 'Inspire', description: '因时灵巧手', backend: false },
+  { id: 'wuji', label: 'Wuji Hand', description: '无际灵巧手', backend: false },
+  { id: 'sharpa', label: 'Sharpa Hand', description: 'Sharpa 灵巧手', backend: false },
+];
 export const SERVICE_DEFS = [
   ['docker', 'SONIC 容器', 'container', 'GPU 与模型运行环境'],
   ['pc_service', 'XRoboToolkit', 'radio-tower', 'PICO 连接与本机 SDK'],
@@ -62,7 +69,7 @@ export function namedJointValues(snapshot, profile) {
 export function emptySnapshot() {
   return { source: 'unavailable', backend_connected: false, observed_at: null, capabilities: { commands: [] },
     robot: { connected: false, owner: null, mode: 'OFF', observed_at: null, joints: [] }, battery: { percent: null },
-    services: {}, sonic: {}, pico: {}, cameras: [], model: { connected: false, state: 'disconnected', steps: 0 },
+    services: {}, sonic: {}, pico: {}, hands: { selected: 'dex1', options: {} }, cameras: [], model: { connected: false, state: 'disconnected', steps: 0 },
     collection: { recording: false, prepared: false, elapsed_seconds: 0 }, interlocks: {}, checks: [], events: [],
     deployment: { state: 'idle', steps: [] }, workflow: {state:'idle',node_states:{}}, totals: { episodes: 0, datasets: 0, demo_episodes: 0 }, groups: [] };
 }
@@ -70,7 +77,7 @@ export function normalizeSnapshot(raw) {
   const base = emptySnapshot();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
   for (const key of ['robot', 'battery', 'model', 'collection', 'interlocks', 'deployment', 'workflow', 'totals', 'capabilities']) base[key] = { ...base[key], ...(raw[key] || {}) };
-  for (const key of ['source', 'backend_connected', 'observed_at', 'message', 'output_root', 'services', 'revision', 'active_task', 'access', 'camera_source', 'mode', 'manual', 'sonic', 'pico']) if (raw[key] != null) base[key] = raw[key];
+  for (const key of ['source', 'backend_connected', 'observed_at', 'message', 'output_root', 'services', 'revision', 'active_task', 'access', 'camera_source', 'mode', 'manual', 'sonic', 'pico', 'hands']) if (raw[key] != null) base[key] = raw[key];
   for (const key of ['cameras', 'events', 'checks', 'groups']) base[key] = Array.isArray(raw[key]) ? raw[key].filter(row=>row&&typeof row==='object'&&!Array.isArray(row)) : [];
   base.robot.joints = Array.isArray(base.robot.joints)?base.robot.joints.filter(row=>row&&typeof row==='object'):[];
   if(!base.services||typeof base.services!=='object'||Array.isArray(base.services))base.services={};

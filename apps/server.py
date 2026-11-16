@@ -276,7 +276,8 @@ class DataPlatformHandler(SimpleHTTPRequestHandler):
                 self._json(extension_routes[parsed.path](payload));return
             console_routes = {"/self-check": "self_check", "/deployment/jobs": "deployment", "/robot/commands": "robot",
                               "/collection/commands": "collection", "/services/actions": "services", "/safety/stop": "safety",
-                              "/inference/commands": "inference", "/workflows/runs": "workflows"}
+                              "/inference/commands": "inference", "/workflows/runs": "workflows",
+                              "/controller/commissioning/actions": "sonic_commissioning"}
             if parsed.path.startswith("/api/v1/console/"):
                 scope = console_routes.get(parsed.path.removeprefix("/api/v1/console"))
                 if not scope:

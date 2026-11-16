@@ -12,6 +12,70 @@ APP = Path(__file__).resolve().parents[1]
 
 
 class Ros2WireTests(unittest.TestCase):
+    def test_g1_zmq_complete_packet_to_ros2_and_robot_station_zmq(self):
+        import cv2,json,msgpack,numpy as np,socket,subprocess,sys,tempfile,threading,zmq
+        from console_support import atomic_json,read_json
+        from g1_zmq_ros2_bridge import default_g1_zmq_ros2_config
+        from ros2_camera_bridge import default_ros2_config
+
+        def free_port():
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1",0));return sock.getsockname()[1]
+
+        source_port, output_port = free_port(), free_port()
+        source_endpoint=f"tcp://127.0.0.1:{source_port}"
+        output_endpoint=f"tcp://127.0.0.1:{output_port}"
+        ros=default_ros2_config();ros["domain_id"]=101
+        for name,row in ros["topics"].items():
+            row.update(topic=f"/_robot_station_g1_test/{name}/compressed",message_type="sensor_msgs/msg/CompressedImage")
+        source=default_g1_zmq_ros2_config("sim");source.update(enabled=True,endpoint=source_endpoint)
+        keys={"head":"ego_view","left_wrist":"left_wrist","right_wrist":"right_wrist"}
+        config={"mode":"sim","g1_zmq_ros2":source,"ros2_camera":ros,"camera_keys":keys,
+                "camera_endpoint":output_endpoint,"_worker_version":"wire-test"}
+        context=zmq.Context();publisher=context.socket(zmq.PUB);publisher.setsockopt(zmq.LINGER,0);publisher.bind(source_endpoint)
+        subscriber=context.socket(zmq.SUB);subscriber.setsockopt(zmq.SUBSCRIBE,b"");subscriber.setsockopt(zmq.LINGER,0);subscriber.connect(output_endpoint)
+        stop=threading.Event();source_process=downstream_process=None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp);config_path=root/"config.json";source_status=root/"source";downstream_status=root/"downstream"
+                atomic_json(config_path,config)
+                source_process=subprocess.Popen(["bash",str(APP.parent/"scripts/run_g1_zmq_ros2_bridge.sh"),"--config",str(config_path),"--directory",str(source_status)])
+                downstream_process=subprocess.Popen(["bash",str(APP.parent/"scripts/run_ros2_camera_bridge.sh"),"--config",str(config_path),"--directory",str(downstream_status)])
+                encoded={}
+                for index,key in enumerate(keys.values()):
+                    image=np.zeros((120,160,3),np.uint8);image[:,:,index]=180
+                    ok,jpeg=cv2.imencode(".jpg",image);self.assertTrue(ok);encoded[key]=jpeg.tobytes()
+                def publish():
+                    time.sleep(.5)
+                    while not stop.is_set():
+                        stamp=time.time();publisher.send(msgpack.packb({"images":encoded,"timestamps":{key:stamp+index*.001 for index,key in enumerate(keys.values())}},use_bin_type=True));stop.wait(.04)
+                thread=threading.Thread(target=publish,daemon=True);thread.start()
+                deadline=time.monotonic()+12;packet=None
+                while time.monotonic()<deadline:
+                    if subscriber.poll(100):
+                        candidate=msgpack.unpackb(subscriber.recv(),raw=False)
+                        if set(candidate.get("images",{}))==set(keys.values()):packet=candidate;break
+                    if source_process.poll() is not None or downstream_process.poll() is not None:break
+                self.assertIsNotNone(packet)
+                status_deadline=time.monotonic()+2
+                while time.monotonic()<status_deadline and (
+                    read_json(source_status/"status.json").get("state")!="streaming"
+                    or read_json(downstream_status/"status.json").get("state")!="streaming"
+                ):
+                    time.sleep(.05)
+                self.assertEqual(read_json(source_status/"status.json").get("state"),"streaming")
+                self.assertEqual(read_json(downstream_status/"status.json").get("state"),"streaming")
+                for index,key in enumerate(keys.values()):
+                    frame=cv2.imdecode(np.frombuffer(packet["images"][key],np.uint8),cv2.IMREAD_COLOR)
+                    self.assertEqual(frame.shape,(480,640,3));self.assertEqual(int(frame.mean(axis=(0,1)).argmax()),index)
+                stop.set();thread.join(timeout=2)
+        finally:
+            stop.set()
+            for process in (downstream_process,source_process):
+                if process is not None and process.poll() is None:
+                    process.terminate();process.wait(timeout=5)
+            subscriber.close();publisher.close();context.term()
+
     def test_real_ros_raw_compressed_color_freeze_recovery_and_passive_preview(self):
         import cv2,numpy as np,msgpack,zmq,threading
         with Ros2CameraFixture(APP) as fixture:
@@ -34,8 +98,9 @@ class Ros2WireTests(unittest.TestCase):
                     fixture.wait(lambda:len(probe.data['cameras'])==3)
                     self.assertTrue(all((fixture.root/'preview'/(name+'.jpg')).exists() for name in ['head','left_wrist','right_wrist']))
                     fixture.control(frozen=['left_wrist'])
-                    fixture.wait(lambda:not fixture.status()['views']['left_wrist']['live'])
-                    self.assertTrue(fixture.status()['views']['head']['live'])
+                    fixture.wait(lambda:not fixture.status()['views']['left_wrist']['live']
+                                 and fixture.status()['views']['head']['live']
+                                 and fixture.status()['views']['right_wrist']['live'])
                     self.assertGreater(fixture.status()['views']['left_wrist']['rejected'],0)
                     fixture.control()
                     fixture.wait(lambda:fixture.status()['state']=='streaming')

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Robot Station Console API",
-    "version": "1.7.0",
+    "version": "1.9.0",
     "description": "Implemented: real host diagnostics, passive DDS/ZMQ/XRoboToolkit readers and managed ROS 2 image bridge, no-motion deployment jobs, recording task management, named Parquet playback and offline conversion. Implemented: connection profiles/restore, bounded ROS diagnostics, named poses and independent fixed-base MuJoCo control with expiring browser leases. Real G1 HG/PR adapter implemented with local commissioning gates, supported-joint-test scope and independent watchdogs; physical calibration pending. Task-model inference and workflow execution remain reserved. Managed SONIC lifecycle now supports loopback simulation and onsite-gated real startup, original PICO start/mode controls, index-based feedback, normal protocol stop and exact process exit confirmation. Legacy stack/record POSTs are disabled. LAN commands require an operator session; browser writes require same-origin and X-Console-CSRF. Model secrets stay server-side."
   },
   "servers": [
@@ -2685,6 +2685,111 @@
           }
         }
       }
+    },
+    "/api/v1/console/controller/commissioning/actions": {
+      "post": {
+        "summary": "Inspect real hardware or explicitly save one onsite confirmation using fresh read-only observations",
+        "description": "Authorized operator and same-origin CSRF required. Uses the terminal commissioning file and validation. Approval is bound to this workstation, boot, connection, robot source and runtime for at most four hours. The controller is started separately. Registered ai mode is compatible only when no foreign LowCmd publisher is discovered; native SONIC releases that mode before publishing. Independent manual SDK control still requires an empty mode. Stationarity is confirmed visually onsite; measured joint motion is informational.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Console-CSRF",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SonicCommissioningCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3199,8 +3304,166 @@
           },
           "source": {
             "type": "string"
+          },
+          "controllers": {
+            "type": "object",
+            "description": "Latest controller timestamp and left_trigger/right_trigger values from the existing XR SDK process."
           }
         }
+      },
+      "HandMotor": {
+        "type": "object",
+        "properties": {
+          "position_rad": {
+            "type": "number"
+          },
+          "velocity_rad_s": {
+            "type": "number"
+          },
+          "effort_nm": {
+            "type": "number"
+          },
+          "temperature_c": {
+            "type": "number"
+          },
+          "lost_frames": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "position_rad"
+        ]
+      },
+      "HandSide": {
+        "type": "object",
+        "properties": {
+          "online": {
+            "type": "boolean"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "observed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "motor_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "motors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HandMotor"
+            }
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "online",
+          "stale"
+        ]
+      },
+      "HandOption": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "dex1",
+              "dex3",
+              "inspire",
+              "wuji",
+              "sharpa"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "backend_supported": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "online",
+              "partial",
+              "offline",
+              "planned"
+            ]
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "observed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "transport": {
+            "type": "string"
+          },
+          "topics": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "sides": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/HandSide"
+            }
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "backend_supported",
+          "state",
+          "online",
+          "detail"
+        ],
+        "description": "Dex1 online requires fresh state frames from both rt/dex1/{left,right}/state topics. A G1 body LowState frame or an open DDS port does not imply that either gripper is online. Other hand choices are UI reservations until their own backend adapters are implemented."
+      },
+      "Hands": {
+        "type": "object",
+        "properties": {
+          "selected": {
+            "type": "string",
+            "enum": [
+              "dex1",
+              "dex3",
+              "inspire",
+              "wuji",
+              "sharpa"
+            ]
+          },
+          "options": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/HandOption"
+            }
+          }
+        },
+        "required": [
+          "selected",
+          "options"
+        ]
       },
       "CollectionStatus": {
         "type": "object",
@@ -3471,6 +3734,9 @@
           "pico": {
             "$ref": "#/components/schemas/PicoStatus"
           },
+          "hands": {
+            "$ref": "#/components/schemas/Hands"
+          },
           "interlocks": {
             "type": "object",
             "properties": {
@@ -3636,6 +3902,12 @@
           },
           "controller_stop_confirmed": {
             "type": "boolean"
+          },
+          "inspection": {
+            "$ref": "#/components/schemas/SonicInspection"
+          },
+          "gate": {
+            "type": "object"
           }
         },
         "required": [
@@ -4615,6 +4887,51 @@
         ],
         "description": "Metadata/version/paths/files preflight. Worker additionally validates all Parquet values, per-episode timestamps and video frame counts. LeRobot v3 and debug CSV are not accepted."
       },
+      "G1ZmqRos2Status": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "disabled",
+              "starting",
+              "waiting",
+              "streaming",
+              "stopped",
+              "failed"
+            ]
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "required_complete_set": {
+            "const": true
+          },
+          "packets": {
+            "type": "integer"
+          },
+          "rejected": {
+            "type": "integer"
+          },
+          "counts": {
+            "type": "object"
+          },
+          "source_timestamps": {
+            "type": "object"
+          },
+          "last_error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "state"
+        ],
+        "description": "Read-only G1 ZMQ ingress on the 4070. A packet is published to ROS only when head/left_wrist/right_wrist JPEGs have fresh increasing timestamps within the configured skew."
+      },
       "CameraSource": {
         "type": "object",
         "properties": {
@@ -4653,6 +4970,9 @@
           "endpoint": {
             "type": "string"
           },
+          "source_ingress": {
+            "$ref": "#/components/schemas/G1ZmqRos2Status"
+          },
           "packets": {
             "type": "integer"
           },
@@ -4667,7 +4987,41 @@
           "kind",
           "state"
         ],
-        "description": "ROS 2 image-only bridge runs in its own process/domain (default 99); Unitree DDS domain is unchanged. Uses source header timestamps, bounded skew and explicit resize. cameras service start/stop owns only this publisher; recording blocks its reconfiguration."
+        "description": "Optional G1 ZMQ ingress publishes complete three-camera sets as ROS 2 CompressedImage in Domain 99; the existing ROS image bridge then normalizes frames into the local Robot Station ZMQ stream. Unitree DDS domain is unchanged. cameras service owns both read-only workers and recording blocks reconfiguration."
+      },
+      "G1ZmqRos2Config": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "required_complete_set": {
+            "const": true
+          },
+          "max_message_bytes": {
+            "type": "integer",
+            "minimum": 1048576,
+            "maximum": 134217728
+          },
+          "frame_ids": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "enabled",
+          "endpoint",
+          "required_complete_set",
+          "max_message_bytes",
+          "frame_ids"
+        ],
+        "description": "Private-LAN ZMQ source from a G1. Version one intentionally requires all three views and publishes no partial or synthetic frames."
       },
       "ConnectionConfig": {
         "type": "object",
@@ -4699,6 +5053,9 @@
           "ros2_camera": {
             "type": "object"
           },
+          "g1_zmq_ros2": {
+            "$ref": "#/components/schemas/G1ZmqRos2Config"
+          },
           "camera_keys": {
             "type": "object"
           },
@@ -4719,7 +5076,7 @@
           }
         },
         "additionalProperties": false,
-        "description": "All fields validated by SystemDriver and validate_ros2_config. ROS default Domain 99 is independent of Unitree DDS Domain 0. No real-motion enable flag is accepted."
+        "description": "All fields are validated. The optional G1 ZMQ source is wrapped into ROS 2 Domain 99 on the 4070; Unitree DDS remains independent on Domain 0. No real-motion enable flag is accepted."
       },
       "ConfigurationDocument": {
         "type": "object",
@@ -5268,6 +5625,10 @@
               "string",
               "null"
             ]
+          },
+          "grippers": {
+            "type": "object",
+            "description": "External Dex1-1 trigger control status. Left/right triggers map independently from released=5.4 rad open to fully pressed=0 rad closed. Output requires active SONIC policy, fresh controller input and both gripper state streams. No additional XR SDK reader is created."
           }
         },
         "required": [
@@ -5281,6 +5642,185 @@
           "stop_confirmed"
         ],
         "description": "Single owned session across both modes; no controller autostart. Simulation is fixed to lo/DDS0. Real startup additionally needs current local SONIC-specific onsite approval and confirmed_real_start=true; it initializes standing/hands. PICO manager starts only after fresh calibrated tracking. Proxy owns loopback input; sends protocol stop, verifies immutable-container process identity/exit, then stops manager/simulator. No real SIGKILL or PID/name-based broad stop. PID+start tick+session+argv ownership is required. Unconfirmed exit stays fault and blocks restart. Web/parent loss requests stop, never re-arms."
+      },
+      "SonicConfirmations": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "onsite_confirmed": {
+                "const": true
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "onsite_confirmed"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "hardware_29_unlocked_verified": {
+                "const": true
+              },
+              "sonic_startup_pose_verified": {
+                "const": true
+              },
+              "sonic_gains_limits_verified": {
+                "const": true
+              },
+              "dex3_hand_configuration_verified": {
+                "const": true
+              },
+              "normal_stop_verified": {
+                "const": true
+              },
+              "physical_estop_ready": {
+                "const": true
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "hardware_29_unlocked_verified",
+              "sonic_startup_pose_verified",
+              "sonic_gains_limits_verified",
+              "dex3_hand_configuration_verified",
+              "normal_stop_verified",
+              "physical_estop_ready"
+            ]
+          }
+        ]
+      },
+      "SonicInspection": {
+        "type": "object",
+        "properties": {
+          "ready": {
+            "type": "boolean"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "passed": {
+                  "type": "boolean"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "passed"
+              ]
+            }
+          },
+          "samples": {
+            "type": "integer"
+          },
+          "mode_machine": {
+            "type": "integer"
+          },
+          "motion_service_name": {
+            "type": "string"
+          },
+          "motion_reference": {
+            "type": "string"
+          },
+          "observed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "ready",
+          "checks"
+        ]
+      },
+      "SonicCommissioningCommand": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "const": "real"
+              },
+              "profile_id": {
+                "const": "unitree-g1-29"
+              },
+              "expected_revision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "action": {
+                "const": "inspect"
+              },
+              "payload": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "mode",
+              "profile_id",
+              "expected_revision",
+              "action",
+              "payload"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "const": "real"
+              },
+              "profile_id": {
+                "const": "unitree-g1-29"
+              },
+              "expected_revision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "action": {
+                "const": "approve"
+              },
+              "payload": {
+                "type": "object",
+                "properties": {
+                  "confirmed": {
+                    "const": true
+                  },
+                  "confirmations": {
+                    "$ref": "#/components/schemas/SonicConfirmations"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "confirmed",
+                  "confirmations"
+                ]
+              }
+            },
+            "required": [
+              "mode",
+              "profile_id",
+              "expected_revision",
+              "action",
+              "payload"
+            ]
+          }
+        ]
       }
     }
   },

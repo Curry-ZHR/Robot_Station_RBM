@@ -25,6 +25,9 @@ PROFILE_ID = "unitree-g1-29"
 PREFIX = "/api/v1/console"
 STAGES = [("environment", "环境自检"), ("runtime", "准备 SONIC"), ("sensors", "相机就绪"),
           ("input", "输入源就绪"), ("robot", "机器人反馈")]
+HAND_OPTIONS = (("dex1", "Dex1", "双指夹爪", True), ("dex3", "Dex3", "三指灵巧手", False),
+                ("inspire", "Inspire", "因时灵巧手", False), ("wuji", "Wuji Hand", "无际灵巧手", False),
+                ("sharpa", "Sharpa Hand", "Sharpa 灵巧手", False))
 
 
 class ConsoleRuntime:
@@ -108,6 +111,28 @@ class ConsoleRuntime:
                             "observed_at": row.get("observed_at"), "url": row.get("url", "") if live else ""})
         pico = telemetry.get("pico", {})
         pico_ready = pico.get("body_ready") is True and age(pico.get("observed_at")) <= 2
+        dex1_raw = telemetry.get("hands", {}).get("dex1", {})
+        dex1_sides = {}
+        for side in ("left", "right"):
+            row = dex1_raw.get("sides", {}).get(side, {})
+            online = age(row.get("observed_at")) <= 2 and row.get("motor_count", 0) >= 1
+            dex1_sides[side] = {**row, "online": online, "stale": not online}
+        dex1_count = sum(row["online"] for row in dex1_sides.values())
+        hands = {"selected": "dex1", "options": {}}
+        for hand_id, label, description, supported in HAND_OPTIONS:
+            if hand_id == "dex1":
+                state = "online" if dex1_count == 2 else "partial" if dex1_count else "offline"
+                detail = ("左右 Dex1 状态帧在线" if dex1_count == 2 else
+                          f"仅 {('左' if dex1_sides['left']['online'] else '右')}侧状态帧在线" if dex1_count == 1 else
+                          "未收到 G1 Dex1 serial2dds 状态帧")
+                hands["options"][hand_id] = {"id": hand_id, "label": label, "description": description,
+                    "backend_supported": True, "state": state, "online": dex1_count == 2,
+                    "observed_at": dex1_raw.get("observed_at"), "transport": "G1 serial2dds / Unitree DDS",
+                    "topics": {"left": "rt/dex1/left/state", "right": "rt/dex1/right/state"},
+                    "sides": dex1_sides, "detail": detail}
+            else:
+                hands["options"][hand_id] = {"id": hand_id, "label": label, "description": description,
+                    "backend_supported": supported, "state": "planned", "online": False, "detail": "前端选项已预留，后端待接入"}
         controller = telemetry.get("controller", {})
         sonic = self.sonic.status(mode)
         managed_active = self.sonic.active()
@@ -165,6 +190,8 @@ class ConsoleRuntime:
             if gate_ready:commands_manual = ["robot.initialize","robot.claim","robot.release","robot.apply_pose"]
             else:commands_manual = []
             commands = ["self_check.run", "deployment.prepare", "deployment.cancel", "robot.connect", "safety.stop"]
+            if mode == 'real' and not self.busy():
+                commands += ['sonic_commissioning.inspect', 'sonic_commissioning.approve']
             commands += ["services.docker.start", "services.pc_service.start", "services.cameras.start", "services.controller.start", "services.controller.stop"]
             if manual_busy or collection.get('prepared') or collection.get('busy') or any(j['state'] in {'running','pending'} for j in self.state['jobs'].values()):
                 services['controller'].update(start_allowed=False, start_reason='请先结束采集、手动控制或准备任务')
@@ -180,7 +207,7 @@ class ConsoleRuntime:
             deployment = copy.deepcopy(latest_jobs[-1]) if latest_jobs else {"id": "", "state": "idle", "steps": []}
             return {"ok": True, "snapshot": {"revision": self.state["revision"], "observed_at": now(), "mode": mode, "manual": manual,
                 "capabilities": {"commands": commands, "camera_transports": ["mjpeg"]}, "robot": robot, "battery": battery,
-                "services": services, "sonic": sonic, "cameras": cameras, "camera_source": camera_source, "pico": {**pico, "ready": pico_ready},
+                "services": services, "sonic": sonic, "cameras": cameras, "camera_source": camera_source, "pico": {**pico, "ready": pico_ready}, "hands": hands,
                 "model": {"connected": False, "state": "disconnected", "steps": 0, "adapter": {"validated": False}},
                 "collection": {**collection,"control_scope":"recording_only"},
                 "active_task": {"kind":"sonic","owner":"pico","mode":sonic.get("mode")} if managed_active and not collection.get("prepared") else {"kind":"manual","owner":"manual","mode":"real" if self.real_manual.active() else "sim"} if manual_busy else {"kind":"collection","owner":"pico","mode":mode} if collection.get("prepared") else None,
@@ -291,6 +318,14 @@ class ConsoleRuntime:
             return self._manual_command(mode,action,payload)
         if scope == "deployment":
             return self.deployment(action, mode, payload)
+        if scope == 'sonic_commissioning':
+            if mode != 'real':
+                raise ConsoleError('现场确认适用于真机环境', 400, 'sonic_commissioning_mode')
+            if self.busy():
+                raise ConsoleError('请先结束 SONIC、采集、手动控制或准备任务', 409, 'task_conflict')
+            result = self.sonic.commission(action, payload)
+            self.event('SONIC现场确认已保存' if action == 'approve' else 'SONIC只读预检完成', result['message'])
+            return result
         if scope == "services":
             service = payload.get("service_id")
             if service == 'controller' and action in {'start', 'stop'}:

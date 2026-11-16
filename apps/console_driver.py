@@ -18,6 +18,7 @@ import hashlib
 
 from console_support import ConsoleError, ProcessSupervisor, age, atomic_json, finite, now, read_json
 from ros2_camera_bridge import default_ros2_config, validate_ros2_config
+from g1_zmq_ros2_bridge import default_g1_zmq_ros2_config, validate_g1_zmq_ros2_config
 
 
 def default_config(mode):
@@ -25,6 +26,7 @@ def default_config(mode):
             "state_endpoint": "tcp://127.0.0.1:" + ("5557" if mode == "real" else "15557"),
             "pose_endpoint": "tcp://127.0.0.1:" + ("5556" if mode == "real" else "15556"),
             "camera_endpoint": "tcp://127.0.0.1:5555", "camera_source": "zmq", "ros2_camera": default_ros2_config(),
+            "g1_zmq_ros2": default_g1_zmq_ros2_config(mode),
             "bms_topics": ["rt/bmsstate", "rt/lf/bmsstate"],
             "camera_keys": {"head": "ego_view", "left_wrist": "left_wrist", "right_wrist": "right_wrist"},
             "pico_calibration_confirmed": False, "source_max_age_seconds": .5,
@@ -77,6 +79,13 @@ class SystemDriver:
             raise ConsoleError("camera_source 必须为 zmq 或 ros2",412,"runtime_config")
         try:result["ros2_camera"] = validate_ros2_config(result["ros2_camera"])
         except ValueError as exc:raise ConsoleError(str(exc),412,"runtime_config") from exc
+        try:result["g1_zmq_ros2"] = validate_g1_zmq_ros2_config(result["g1_zmq_ros2"], mode)
+        except ValueError as exc:raise ConsoleError(str(exc),412,"runtime_config") from exc
+        if result["g1_zmq_ros2"]["enabled"]:
+            if result["camera_source"] != "ros2":
+                raise ConsoleError("G1 ZMQ封装启用时 camera_source 必须为 ros2",412,"runtime_config")
+            if any(row["message_type"] != "sensor_msgs/msg/CompressedImage" for row in result["ros2_camera"]["topics"].values()):
+                raise ConsoleError("G1 ZMQ封装要求三路ROS话题使用 CompressedImage",412,"runtime_config")
         if not isinstance(result["bms_topics"],list) or not result["bms_topics"] or len(result["bms_topics"])>4 or any(not isinstance(v,str) or not v.startswith("rt/") or len(v)>128 for v in result["bms_topics"]):
             raise ConsoleError("BMS 话题配置无效",412,"runtime_config")
         return result
@@ -264,7 +273,8 @@ class SystemDriver:
         return row
 
     def probe_version(self):
-        return hashlib.sha256((self.app_root/'console_probe_worker.py').read_bytes()+(self.app_root/'console_support.py').read_bytes()+(self.app_root/'sonic_feedback.py').read_bytes()).hexdigest()[:16]
+        return hashlib.sha256(b''.join((self.app_root / name).read_bytes() for name in
+            ('console_probe_worker.py', 'console_support.py', 'sonic_feedback.py', 'console_pico.py'))).hexdigest()[:16]
 
     def start_probe(self, mode, start_cameras=True):
         if start_cameras:

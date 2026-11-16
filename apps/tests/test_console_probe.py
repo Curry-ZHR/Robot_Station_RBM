@@ -15,6 +15,19 @@ from console_support import ConsoleError,ProcessSupervisor,atomic_json
 
 
 class ProcessAndConfigTests(unittest.TestCase):
+    def test_dex1_state_requires_a_real_finite_state_frame_and_keeps_sides_separate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            probe=PassiveProbe(Path(tmp),Path(tmp),default_config('real'),'real')
+            valid=SimpleNamespace(states=[SimpleNamespace(q=.21,dq=.03,tau_est=.4,temperature=37,lost=0)])
+            probe.dex1_state('left',valid,'eno1')
+            self.assertEqual(probe.data['hands']['dex1']['sides']['left']['motor_count'],1)
+            self.assertAlmostEqual(probe.data['hands']['dex1']['sides']['left']['motors'][0]['position_rad'],.21)
+            self.assertNotIn('right',probe.data['hands']['dex1']['sides'])
+            observed=probe.data['hands']['dex1']['observed_at']
+            probe.dex1_state('right',SimpleNamespace(states=[SimpleNamespace(q=float('nan'))]),'eno1')
+            self.assertEqual(probe.data['hands']['dex1']['observed_at'],observed)
+            self.assertNotIn('right',probe.data['hands']['dex1']['sides'])
+
     def test_supervisor_reuses_owned_child_and_refuses_reused_pid_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
             supervisor=ProcessSupervisor(Path(tmp))
@@ -73,11 +86,12 @@ class CameraProbeTests(unittest.TestCase):
     def test_body_clock_freeze_is_not_hidden_by_live_headset_clock(self):
         import numpy as np
         with tempfile.TemporaryDirectory() as tmp:
-            probe=PassiveProbe(Path(tmp),Path(tmp),default_config('sim'),'sim')
+            directory=Path(tmp)/'telemetry/sim';directory.mkdir(parents=True)
+            probe=PassiveProbe(Path(tmp),directory,default_config('sim'),'sim')
             poses=np.zeros((24,7));poses[:,6]=1
             counter=[0]
             def body_stamp():counter[0]+=1;return min(counter[0],3)
-            sdk=SimpleNamespace(init=lambda:None,is_body_data_available=lambda:True,get_body_timestamp_ns=body_stamp,
+            sdk=SimpleNamespace(init=lambda:None,close=lambda:None,is_body_data_available=lambda:True,get_body_timestamp_ns=body_stamp,
                 get_time_stamp_ns=lambda:time.time_ns(),get_body_joints_pose=lambda:poses)
             connection=mock.MagicMock()
             with mock.patch.dict(sys.modules,{'xrobotoolkit_sdk':sdk}),mock.patch('console_probe_worker.socket.create_connection',return_value=connection):

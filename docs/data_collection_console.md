@@ -29,28 +29,49 @@
 
 `GET /cameras/{head|left_wrist|right_wrist}/stream?mode=...` 和 `/frame?mode=...` 提供浏览器画面。相机接入按钮启动只读接收器；实际相机发布服务的硬件类型、设备 ID 与运行位置须现场核实，本轮未猜测或启动未知相机驱动。
 
-### ROS 2 三相机接入（2026-10-19，已实现）
+### G1实机相机链路（2026-11-15现场核验）
 
-正式运行配置 `apps/.runtime/console/runtime-config.json` 的 real/sim 均为 `camera_source:"ros2"`、`ros2_camera.domain_id:99`；G1 的 `dds_domain` 默认仍为 0。完整模板见 [console-runtime.example.json](../apps/console-runtime.example.json)。ROS 2 在独立进程/context 中运行，不要求 SONIC 控制器、机器人或 PICO 在线。
+这台G1当前不通过ROS 2发布图像，因此没有可供Robot Station匹配的相机`ROS_DOMAIN_ID`。4070在Domain 99只发现本工作台创建的三个订阅端，没有发布者或帧；对常用Domain的只读扫描也未发现相机/图像话题。
 
-默认话题仅为可修改的接线模板，尚未发现真实相机：
+4070端已按用户确认补齐ZMQ→ROS 2→Robot Station的受管链路：
+
+```text
+G1头部相机 + 两只腕部D405
+  → sonic-cameras.service / onboard_capture.py
+  → G1 ZMQ tcp://<G1-IP>:15555：三路JPEG + timestamps
+  → 4070 g1_zmq_ros2_bridge.py（完整三路校验）
+  → ROS 2 Domain 99：三路 CompressedImage
+  → 4070 ros2_camera_bridge.py → 本机ZMQ 5555
+  → Robot Station网页预览 / 录制
+```
+
+入口仅接受`images + timestamps`消息，并按`camera_keys`映射`ego_view / left_wrist / right_wrist`。一组消息必须三路齐全、JPEG有效、时间新鲜且递增、三路时间差不超过阈值；同一组合帧进入ROS时使用相同批次时间戳，下游只在三路批次完全一致时输出。因此缺路、过期、重复、不同步和相邻包混批均不发布，也不补假帧。更换G1通常只修改`g1_zmq_ros2.endpoint`和必要的键映射，Domain 99、topic、网页与录制端不变。
+
+现场只读检查发现两只腕部RealSense D405均被G1识别，但服务配置要求的STYT头部USB相机设备路径不存在。`sonic-cameras.service`因此在`ExecStartPre`失败并持续重试，原始`15555`没有发布者。2026-11-16部署检查时4070的`eno1`地址仍为`192.168.123.100/24`但链路为DOWN，到G1也无路由；网关保持`waiting`，不会把两路画面或断网状态伪装成完整来源。恢复有线链路及头部相机后，依次验收：三路设备→G1 ZMQ 15555→4070 ROS 2 Domain 99三topic→本机ZMQ 5555→网页三画面与采集。修改ROS Domain不会修复G1端硬件缺失或网线断开。
+
+### 4070 ZMQ→ROS 2三相机网关（2026-11-16，已实现）
+
+real模式使用`camera_source:"ros2"`、`g1_zmq_ros2.enabled:true`、`ros2_camera.domain_id:99`。G1的Unitree `dds_domain`默认仍为0，两个Domain互不替代。完整模板见[console-runtime.example.json](../apps/console-runtime.example.json)。两个图像桥接均为独立只读进程，不要求SONIC控制器、机器人动作或PICO在线，也不创建DDS/运动发布器。
+
+4070创建的默认话题如下：
 
 | 视角 | ROS 2 话题 | 默认消息 |
 | --- | --- | --- |
-| head | `/camera/head/image_raw` | `sensor_msgs/msg/Image` |
-| left_wrist | `/camera/left_wrist/image_raw` | `sensor_msgs/msg/Image` |
-| right_wrist | `/camera/right_wrist/image_raw` | `sensor_msgs/msg/Image` |
+| head | `/camera/head/image_raw` | `sensor_msgs/msg/CompressedImage` |
+| left_wrist | `/camera/left_wrist/image_raw` | `sensor_msgs/msg/CompressedImage` |
+| right_wrist | `/camera/right_wrist/image_raw` | `sensor_msgs/msg/CompressedImage` |
 
-逐路配置 `topics.<视角>.topic/message_type/reliability/depth`。消息支持 Image/CompressedImage，reliability 支持 best_effort/reliable，durability 为 volatile；默认 best_effort、depth 5。接压缩话题时同时改 topic 和 message_type。配置必须与发布端匹配；Domain 99 本身不打通 VLAN/子网，仍需正确路由和 DDS 发现。默认 RMW 为 rmw_fastrtps_cpp，可改为已安装的 rmw_cyclonedds_cpp；ROS 版本/网卡/发现与源时钟须现场核对。
+受管G1入口要求三路均为`CompressedImage`，默认best_effort、depth 5、durability volatile。Domain 99通信只发生在4070内部及其显式ROS消费者之间；跨G1与4070的链路仍是TCP ZMQ，因此只需IP可达，不依赖跨VLAN DDS发现。直接接其他ROS相机时仍支持逐路配置Image/CompressedImage、topic、QoS和RMW。
 
 安装与启动入口（Robot Station 根目录）：
 
 ```sh
 bash scripts/install_ros2_camera.sh
+bash scripts/run_g1_zmq_ros2_bridge.sh --config apps/.runtime/console/camera-bridge/config.json --directory apps/.runtime/console/camera-zmq-ros2
 bash scripts/run_ros2_camera_bridge.sh --config apps/.runtime/console/camera-bridge/config.json --directory apps/.runtime/console/camera-bridge
 ```
 
-常规使用网页“整机管理 → 相机接入 → 启动/停止”，由托管器生成上述桥接 config，避免重复手动启动占用端口；“只读连接”和完整准备也会按配置准备来源。传感器页显示 Domain/话题/桥接状态，日志在 `apps/.runtime/console/processes/camera-bridge.log`，逐路计数/错误在 `apps/.runtime/console/camera-bridge/status.json`。相机单项启动不会启动 Docker、PC Service 或 SONIC 运动控制。采集任务活动时相机启停返回 409。配置修改后结束采集，再重新启动相机来源即可；共享桥接由 sim/real 复用，不允许双进程争用端口。
+常规使用网页“整机管理 → 相机接入 → 启动/停止”，托管器按顺序管理`camera-zmq-ros2`与`camera-bridge`两个进程，避免重复启动占用端口；“只读连接”和完整准备也会按配置准备来源。传感器页显示入口、Domain、topic和桥接状态。日志在`apps/.runtime/console/processes/`，入口与下游状态分别在`camera-zmq-ros2/status.json`和`camera-bridge/status.json`。入口可运行但无完整三路时显示`waiting`，不能显示`streaming`。相机单项启动不会启动Docker、PC Service或SONIC运动控制；采集活动时启停返回409。
 
 桥接默认绑定 `tcp://127.0.0.1:5555`，只供本机网页接收器和录制器使用；ROS 发布端可在可达的局域网主机上。`camera_source:"zmq"` 仍可接既有外部流，此模式不接管外部发布器的生命周期。生产启动使用独立 `.venv_ros2_camera`，系统 ROS Humble/CPython 3.10 与 numpy 1.21.5 保持 ABI 一致；固定依赖见 `apps/requirements-ros2-camera.txt`，不替换 SONIC/采集环境。
 

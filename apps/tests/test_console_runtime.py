@@ -9,6 +9,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -153,6 +154,49 @@ class SnapshotTests(RuntimeFixture):
 
 
 class ConsoleHTTPTests(RuntimeFixture):
+    def test_sonic_confirmation_route_enforces_csrf_revision_and_idempotency(self):
+        server = ThreadingHTTPServer(('127.0.0.1', 0), DataPlatformHandler)
+        server.console_runtime = self.runtime
+        server.console_access = ConsoleAccess(self.root / 'access', '127.0.0.1')
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            origin = f'http://127.0.0.1:{server.server_port}'
+            endpoint = origin + '/api/v1/console/controller/commissioning/actions'
+            body = {'action': 'inspect', 'mode': 'real', 'profile_id': 'unitree-g1-29', 'expected_revision': 0, 'payload': {}}
+            headers = {'Content-Type': 'application/json', 'Idempotency-Key': 'onsite-inspect', 'Origin': origin}
+            with mock.patch.object(self.runtime.sonic, 'commission', return_value={'message': 'checked'}) as commission:
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(Request(endpoint, json.dumps(body).encode(), headers))
+                self.assertEqual(error.exception.code, 403)
+                commission.assert_not_called()
+                with mock.patch.object(server.console_access, 'authorized', return_value=False):
+                    with self.assertRaises(HTTPError) as error:
+                        urlopen(Request(endpoint, json.dumps(body).encode(), headers))
+                    self.assertEqual(error.exception.code, 401)
+                headers['X-Console-CSRF'] = server.console_access.sign('csrf')
+                for _ in range(2):
+                    with urlopen(Request(endpoint, json.dumps(body).encode(), headers)) as response:
+                        self.assertTrue(json.load(response)['ok'])
+                commission.assert_called_once_with('inspect', {})
+                headers['Idempotency-Key'] = 'onsite-stale'
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(Request(endpoint, json.dumps(body).encode(), headers))
+                self.assertEqual(error.exception.code, 409)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    def test_sonic_confirmation_rejects_simulation_and_active_tasks(self):
+        with self.assertRaises(ConsoleError) as error:
+            self.command('sonic_commissioning', 'inspect')
+        self.assertEqual(error.exception.code, 'sonic_commissioning_mode')
+        with mock.patch.object(self.runtime.sonic, 'active', return_value=True):
+            with self.assertRaises(ConsoleError) as error:
+                self.command('sonic_commissioning', 'inspect', mode='real')
+            self.assertEqual(error.exception.code, 'task_conflict')
+
     def test_snapshot_and_command_use_v1_response_contract(self):
         server = ThreadingHTTPServer(("127.0.0.1",0), DataPlatformHandler)
         server.console_runtime = self.runtime

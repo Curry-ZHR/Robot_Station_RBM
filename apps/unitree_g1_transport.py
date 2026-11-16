@@ -5,9 +5,30 @@ import time
 from console_support import ConsoleError
 from unitree_g1_control import Feedback
 
+_channel_connection = None
+_channel_lock = threading.RLock()
+
+
+def initialize_channel(connection):
+    """Reuse the process's Unitree participant for one interface and domain."""
+    from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelFactory
+    global _channel_connection
+    selected = (connection['dds_domain'], connection['interface'])
+    with _channel_lock:
+        if _channel_connection is None:
+            ChannelFactoryInitialize(*selected)
+        elif _channel_connection != selected:
+            raise ConsoleError('同一工作进程的DDS网卡或域发生冲突', 412, 'dds_connection_conflict')
+        participant = getattr(ChannelFactory(), '_ChannelFactory__participant', None)
+        if participant is None:
+            raise ConsoleError('SDK participant接口不兼容', 412, 'sdk_incompatible')
+        _channel_connection = selected
+        return participant
+
+
 class UnitreeTransport:
     def __init__(self,connection,commissioning):
-        from unitree_sdk2py.core.channel import ChannelFactoryInitialize,ChannelFactory,ChannelSubscriber
+        from unitree_sdk2py.core.channel import ChannelSubscriber
         from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_,LowCmd_
         from unitree_sdk2py.idl.default import unitree_hg_msg_dds__LowCmd_
         from unitree_sdk2py.utils.crc import CRC
@@ -18,11 +39,9 @@ class UnitreeTransport:
             import unitree_sdk2py.core.channel as sdk_channel
             expected=Path(commissioning['_sdk_root'])/'unitree_sdk2py/core/channel.py'
             if Path(sdk_channel.__file__).resolve()!=expected.resolve():raise ConsoleError('实际导入的SDK路径与核验源不一致',412,'sdk_incompatible')
-        ChannelFactoryInitialize(connection['dds_domain'],connection['interface'])
         # This SDK revision exposes no public participant accessor. This single
         # compatibility bridge is covered by source fingerprints and SDK wire tests.
-        participant=getattr(ChannelFactory(),'_ChannelFactory__participant',None)
-        if participant is None:raise ConsoleError('SDK participant接口不兼容',412,'sdk_incompatible')
+        participant=initialize_channel(connection)
         self.participant=participant;self.own_guid=str(participant.guid);self.graph_reader=BuiltinDataReader(participant,BuiltinTopicDcpsPublication)
         self.crc=CRC();self.factory=unitree_hg_msg_dds__LowCmd_;self.publisher=None;self.LowCmd=LowCmd_
         self.lock=threading.RLock();self.feedback=Feedback(commissioning['joints'],commissioning['mode_machine'],self.crc)
@@ -54,13 +73,14 @@ class UnitreeTransport:
                     with self.lock:self.mode_ok=False;self.mode_at=time.monotonic()
                 next_mode=time.monotonic()+.2
             self.stopped.wait(.03)
-    def observe(self,commissioning):
+    def observe(self,commissioning,allowed_motion_modes=()):
         stamp=time.monotonic()
         with self.lock:
             data=self.feedback.view(commissioning['feedback_timeout_seconds'])
             if self.feedback.reason:raise ConsoleError(self.feedback.reason,412,'feedback_invalid')
             if not self.mode_ok or stamp-self.mode_at>.8:raise ConsoleError('无法确认Unitree运动服务状态',412,'motion_switcher_unavailable')
-            if self.mode_name:raise ConsoleError('Unitree运动服务仍在占用；请现场退出后再接管',409,'controller_conflict')
+            if self.mode_name and self.mode_name not in allowed_motion_modes:
+                raise ConsoleError('Unitree运动服务仍登记模式 '+self.mode_name+'；请核对控制权交接',409,'controller_conflict')
             if self.graph_error or stamp-self.graph_at>.8 or stamp-self.started<1.:raise ConsoleError('DDS控制源发现尚未完成',412,'discovery_pending')
             writers=[v for v in self.endpoints.values() if v['topic']=='rt/lowcmd' and v['participant']!=self.own_guid]
             states=[v for v in self.endpoints.values() if v['topic']=='rt/lowstate']
@@ -68,7 +88,8 @@ class UnitreeTransport:
             if len(states)!=1 or states[0]['type']!='unitree_hg.msg.dds_.LowState_':raise ConsoleError('需要唯一HG LowState来源，禁止多机混流',412,'state_source_conflict')
             source_guid=next(k for k,v in self.endpoints.items() if v is states[0])
             if commissioning.get('lowstate_source_guid') and commissioning['lowstate_source_guid']!=source_guid:raise ConsoleError('LowState来源与现场标定不一致，禁止接管其他机器人',412,'state_source_changed')
-            return {**data,'feedback_age_seconds':stamp-self.feedback.at,'source_guid':source_guid,'foreign_publishers':len(writers)}
+            return {**data,'feedback_age_seconds':stamp-self.feedback.at,'source_guid':source_guid,
+                    'foreign_publishers':len(writers),'motion_service_name':self.mode_name}
     def arm(self):
         if self.publisher is None:
             from unitree_sdk2py.core.channel import ChannelPublisher

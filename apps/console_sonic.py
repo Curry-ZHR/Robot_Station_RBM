@@ -3,15 +3,17 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import re
+import subprocess
 import threading
 import time
 import uuid
-from console_support import ConsoleError, age, atomic_json, now, process_identity, read_json
+from console_support import ConsoleError, age, atomic_json, finite, now, process_identity, read_json
 from sonic_container import BINARY
-from sonic_commission import load_gate
+from sonic_commission import FLAGS, LEGACY_FLAGS, load_gate, save_approval, template
 
 TERMINAL = {'stopped', 'failed'}
 
@@ -54,7 +56,7 @@ def controller_argv(config, mode):
 
 def code_fingerprint(app):
     return hashlib.sha256(b''.join((Path(app) / name).read_bytes() for name in
-        ('console_sonic.py', 'console_sonic_worker.py', 'sonic_container.py', 'sonic_feedback.py', 'sonic_commission.py'))).hexdigest()
+        ('console_sonic.py', 'console_sonic_worker.py', 'sonic_container.py', 'sonic_feedback.py', 'sonic_commission.py', 'console_pico.py', 'console_dex1.py'))).hexdigest()
 
 
 def request_stop(directory, reason='explicit stop'):
@@ -85,9 +87,78 @@ class SonicControl:
         try:
             document = load_gate(self.directory / 'commissioning.json', self.driver.root, self.driver.app_root,
                                  connection(self.driver, mode), self.profile)
-            return {'ready': True, 'message': 'SONIC专项现场授权有效；启动仍需明确确认', 'expires_at_unix': document['expires_at_unix']}
+            return {'ready': True, 'message': 'SONIC现场确认有效；可启动控制器', 'expires_at_unix': document['expires_at_unix']}
         except (ConsoleError, OSError, ValueError, AttributeError) as exc:
             return {'ready': False, 'code': getattr(exc, 'code', 'sonic_onsite_required'), 'message': str(exc)}
+
+    def inspect_commissioning(self):
+        config = connection(self.driver, 'real')
+        command = [str(self.driver.root / '.venv_teleop/bin/python'),
+                   str(self.driver.app_root / 'sonic_commission.py'), 'inspect',
+                   '--sonic-root', str(self.driver.root), '--runtime-dir', str(self.directory.parent)]
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ConsoleError('真机只读预检无法完成，请检查 SDK 环境与机器人连接', 503, 'sonic_inspection_unavailable') from exc
+        if result.returncode:
+            message = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else '真机只读预检未通过，请检查机器人连接和控制源'
+            raise ConsoleError(message[:300], 412, 'sonic_real_preflight')
+        # DDS may print startup messages before the CLI's JSON report.
+        decoder = json.JSONDecoder()
+        observation = None
+        for match in re.finditer(r'^\s*\{', result.stdout, re.MULTILINE):
+            try:
+                value, _ = decoder.raw_decode(result.stdout[match.start():].lstrip())
+            except ValueError:
+                continue
+            if isinstance(value, dict) and value.get('ok') is True and 'samples' in value:
+                observation = value
+                break
+        expected = {key: config[key] for key in ('interface', 'dds_domain')}
+        if not observation or observation.get('connection') != expected or connection(self.driver, 'real') != config:
+            raise ConsoleError('预检配置或返回结果已变化，请重新检查', 409, 'sonic_inspection_changed')
+        return observation
+
+    def commission(self, action, payload):
+        with self.lock:
+            if action not in {'inspect', 'approve'}:
+                raise ConsoleError('现场确认操作无效')
+            if self.active():
+                raise ConsoleError('请先停止当前 SONIC 会话，再进行现场确认', 409, 'sonic_session_conflict')
+            if action == 'approve':
+                confirmations = payload.get('confirmations')
+                if set(payload) != {'confirmed', 'confirmations'} or payload.get('confirmed') is not True or not isinstance(confirmations, dict):
+                    raise ConsoleError('请勾选现场确认后保存', 412, 'sonic_confirmation_required')
+                if set(confirmations) not in (set(FLAGS), set(LEGACY_FLAGS)) or any(value is not True for value in confirmations.values()):
+                    raise ConsoleError('请勾选现场确认后保存', 412, 'sonic_confirmation_required')
+            elif payload:
+                raise ConsoleError('只读预检不接受额外参数')
+            observation = self.inspect_commissioning()
+            excursion = observation.get('max_joint_excursion_rad')
+            speed = observation.get('max_joint_speed_rad_s')
+            motion_reference = (f'观测期间最大关节变化 {math.degrees(excursion):.2f}°，最大速度 {math.degrees(speed):.2f}°/秒。静止状态由现场目视确认。'
+                                if finite(excursion) and finite(speed) else '静止状态由现场目视确认。')
+            checks = [
+                {'id': 'sdk_feedback', 'label': '机器人 SDK 反馈正常',
+                 'passed': observation.get('ok') is True and observation.get('samples', 0) >= 10,
+                 'detail': f"收到 {observation['samples']} 个有效 LowState 样本"},
+                {'id': 'unique_lowstate_source', 'label': '机器人反馈来源唯一', 'passed': observation.get('unique_lowstate_source') is True},
+                {'id': 'foreign_lowcmd_publishers', 'label': '低层控制源空闲', 'passed': observation.get('foreign_lowcmd_publishers') == 0},
+                {'id': 'motion_service_handover', 'label': 'SONIC 控制权交接条件',
+                 'passed': observation.get('sonic_takeover_ready') is True or observation.get('unitree_motion_service_empty') is True,
+                 'detail': 'SDK 登记模式 ai；SONIC 正式启动时按原生流程释放该模式' if observation.get('unitree_motion_service_name') == 'ai' else '原运动服务已释放'},
+            ]
+            report = {'ready': all(row['passed'] for row in checks), 'checks': checks,
+                      'samples': observation['samples'], 'mode_machine': observation['mode_machine'],
+                      'motion_service_name': observation.get('unitree_motion_service_name', ''),
+                      'motion_reference': motion_reference, 'observed_at': now()}
+            if action == 'approve':
+                config = connection(self.driver, 'real')
+                document = {**template(config, self.profile), 'onsite_confirmed': True}
+                save_approval(self.directory / 'commissioning.json', document, self.driver.root,
+                              self.driver.app_root, config, self.profile, observation)
+            return {'inspection': report, 'gate': self.gate('real'),
+                    'message': '现场确认已保存，请通过启动控制器进入真机启动流程' if action == 'approve' else 'SDK反馈检查通过，请勾选现场确认并保存' if report['ready'] else 'SDK反馈或控制权交接条件尚未满足，请查看检查结果'}
 
     def status(self, mode):
         request = read_json(self.directory / 'request.json')
@@ -118,7 +189,8 @@ class SonicControl:
                 'stop_allowed': bool(active and not other), 'stop_reason': '请切回运行会话的环境' if other else '' if active else '当前没有托管SONIC会话',
                 'stop_confirmed': bool(raw.get('stop_confirmed') and not alive), 'motion_stop_supported': False,
                 'message': detail, 'parent_lost': raw.get('parent_lost', False), 'fault': raw.get('fault'),
-                'input_ready': bool(current and raw.get('input_ready')), 'configuration_heartbeat_at': raw.get('configuration_heartbeat_at') if current else None}
+                'input_ready': bool(current and raw.get('input_ready')), 'configuration_heartbeat_at': raw.get('configuration_heartbeat_at') if current else None,
+                'grippers': raw.get('grippers', {}) if current else {}}
 
     def start(self, mode, payload):
         with self.lock:
@@ -132,8 +204,8 @@ class SonicControl:
             if not (self.driver.root / '.venv_teleop/bin/python').is_file():
                 raise ConsoleError('SONIC teleop Python环境缺失', 412, 'sonic_environment')
             manager = self.driver.root / 'gear_sonic/scripts/pico_manager_thread_server.py'
-            if not manager.is_file() or '# Robot Station: optional private manager uplink.' not in manager.read_text():
-                raise ConsoleError('请先安装随仓库提供的PICO Manager回环绑定扩展', 412, 'sonic_manager_integration')
+            if not manager.is_file() or '# Robot Station: single SDK reader with shared tracking.' not in manager.read_text():
+                raise ConsoleError('请先安装随仓库提供的PICO单读取进程扩展', 412, 'sonic_manager_integration')
             request = {'run_id': uuid.uuid4().hex, 'mode': mode, 'connection': config,
                        'parent_pid': os.getpid(), 'parent_start_ticks': process_identity(os.getpid()),
                        'code_fingerprint': code_fingerprint(self.driver.app_root), 'started_at': now(),

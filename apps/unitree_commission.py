@@ -14,7 +14,7 @@ from console_support import ConsoleError,atomic_json,read_json
 from unitree_g1_control import MOTOR_NAMES,boot_id,control_fingerprint,digest,machine_fingerprint,sdk_fingerprint,template,validate_parameters
 
 
-def inspect_hardware(connection,profile,seconds=3):
+def inspect_hardware(connection,profile,seconds=3,allowed_motion_modes=()):
     from unitree_g1_transport import UnitreeTransport
     config=template(profile);transport=UnitreeTransport(connection,config);samples=[];started=time.monotonic()
     try:
@@ -26,12 +26,17 @@ def inspect_hardware(connection,profile,seconds=3):
         if len(samples)<10:raise ConsoleError('未收到足够有效LowState样本；请先核对接线、DDS网卡和域',412,'feedback_stale')
         latest=samples[-1]
         with transport.lock:
-            source=transport.observe(config)
-        stable=max(max(row['positions'][i] for row in samples)-min(row['positions'][i] for row in samples) for i in range(29))<.01
-        stationary=max(abs(v) for row in samples for v in row['velocities'])<.03
+            source=transport.observe(config,allowed_motion_modes=allowed_motion_modes)
+        max_excursion=max(max(row['positions'][i] for row in samples)-min(row['positions'][i] for row in samples) for i in range(29))
+        max_speed=max(abs(v) for row in samples for v in row['velocities'])
+        stable=max_excursion<.01
+        stationary=max_speed<.03
         same_mode=len({row['mode_machine'] for row in samples})==1
         return {'ok':True,'samples':len(samples),'mode_pr':0,'mode_machine':latest['mode_machine'],'stationary':bool(stable and stationary and same_mode),
-                'lowstate_source_guid':source['source_guid'],'unique_lowstate_source':True,'unitree_motion_service_empty':True,'foreign_lowcmd_publishers':source['foreign_publishers'],
+                'max_joint_excursion_rad':max_excursion,'max_joint_speed_rad_s':max_speed,
+                'lowstate_source_guid':source['source_guid'],'unique_lowstate_source':True,
+                'unitree_motion_service_empty':not source['motion_service_name'],
+                'unitree_motion_service_name':source['motion_service_name'],'foreign_lowcmd_publishers':source['foreign_publishers'],
                 'joints':[{'name':name,'motor_index':i,'position_rad':latest['positions'][i],'temperature_c':latest['temperatures'][i],'tau_est_nm':latest['torques'][i]} for i,name in enumerate(MOTOR_NAMES)],'imu_rpy':latest['rpy'],
                 'notice':'只读观测不能证明硬件型号、机械支撑、增益或停止效果已验证'}
     finally:transport.close()

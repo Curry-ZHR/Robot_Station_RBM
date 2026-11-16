@@ -6,6 +6,7 @@ export const ENDPOINTS = {
   snapshot: `${API_PREFIX}/snapshot`, self_check: `${API_PREFIX}/self-check`, deployment: `${API_PREFIX}/deployment/jobs`,
   robot: `${API_PREFIX}/robot/commands`, inference: `${API_PREFIX}/inference/commands`, collection: `${API_PREFIX}/collection/commands`,
   services: `${API_PREFIX}/services/actions`, safety: `${API_PREFIX}/safety/stop`, workflows: `${API_PREFIX}/workflows/runs`,
+  sonic_commissioning: `${API_PREFIX}/controller/commissioning/actions`,
 };
 export class ConsoleAPI {
   constructor({ profile, fetchImpl = globalThis.fetch?.bind(globalThis), preview = false, mode = 'sim' } = {}) {
@@ -13,7 +14,7 @@ export class ConsoleAPI {
     this.runtime = new PreviewRuntime(profile); this.snapshot = emptySnapshot(); this.v1Unavailable = false;
   }
   async request(path, options = {}) {
-    const timeoutMs=path.includes('/episodes/timeseries')?65000:path.includes('/services/actions')||path.includes('/safety/stop')?45000:path.includes('/diagnostics')?15000:/\/(snapshot|self-check|robot\/commands)(\?|$)/.test(path)?20000:8000;
+    const timeoutMs=path.includes('/episodes/timeseries')?65000:path.includes('/controller/commissioning/actions')?60000:path.includes('/services/actions')||path.includes('/safety/stop')?45000:path.includes('/diagnostics')?15000:/\/(snapshot|self-check|robot\/commands)(\?|$)/.test(path)?20000:8000;
     const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await this.fetchImpl(path, { ...options, signal: controller.signal, cache: 'no-store', headers: { Accept: 'application/json', ...(options.body ? { 'Content-Type': 'application/json', ...(this.csrfToken ? {'X-Console-CSRF':this.csrfToken} : {}) } : {}), ...(options.headers || {}) } });

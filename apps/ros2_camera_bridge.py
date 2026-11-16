@@ -71,9 +71,10 @@ def validate_ros2_config(value):
 
 class CameraFrames:
     """Bounded latest frames, source clock checks and synchronized packet assembly."""
-    def __init__(self, config, keys):
+    def __init__(self, config, keys, require_complete_set=False):
         self.config = validate_ros2_config(config)
         self.keys = keys
+        self.require_complete_set = bool(require_complete_set)
         self.frames = {}
         self.last_sent = {}
         self.errors = {}
@@ -133,6 +134,17 @@ class CameraFrames:
                 if -.5 <= wall-row["stamp"] <= self.config["max_age_seconds"]}
         changed = {name: row for name, row in live.items() if row["stamp"] > self.last_sent.get(name, 0)}
         complete = len(live) == 3
+        if self.require_complete_set:
+            # The managed G1 ingress assigns one identical header stamp to all
+            # three views in a ZMQ packet.  Requiring that stamp here prevents
+            # an executor interleave from combining one new view with two
+            # views from the preceding packet.
+            if not complete or len(changed) != 3:
+                return None
+            stamps = [row["stamp"] for row in live.values()]
+            if max(stamps) != min(stamps):
+                self.errors["synchronization"] = "三路G1帧不属于同一批次"
+                return None
         if complete:
             # Do not label three independently received but skewed frames synchronized.
             if len(changed) != 3:
@@ -188,7 +200,11 @@ def main():
     from sensor_msgs.msg import Image, CompressedImage
     import zmq
 
-    frames = CameraFrames(settings, config["camera_keys"])
+    frames = CameraFrames(
+        settings,
+        config["camera_keys"],
+        require_complete_set=bool(config.get("g1_zmq_ros2", {}).get("enabled")),
+    )
     bridge = CvBridge()
     args.directory.mkdir(parents=True, exist_ok=True)
     zmq_context = zmq.Context()

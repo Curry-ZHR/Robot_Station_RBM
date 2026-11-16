@@ -1,6 +1,64 @@
 # Robot Station 开发交接
 
-最后更新：2026-10-21，Asia/Shanghai。此文件是本项目后续开发的首读入口；历史部署说明保留在 [handoff_deploy_1015.md](handoff_deploy_1015.md)。
+最后更新于 2026-11-16，Asia/Shanghai。此文件是本项目后续开发的首读入口，历史部署说明保留在 [handoff_deploy_1015.md](handoff_deploy_1015.md)。
+
+## 2026-11-16 G1 ZMQ → 4070 ROS 2 Domain 99三相机网关
+
+用户确认采用可迁移分层：任一G1继续通过TCP ZMQ下发头部、左腕、右腕三路JPEG组合帧；4070上的`g1_zmq_ros2_bridge.py`将通过校验的完整组合帧封装为三路`CompressedImage`，发布到工作站自定义的ROS 2 Domain 99，再由现有`ros2_camera_bridge.py`归一化到本机ZMQ 5555，供网页预览和官方采集链路共用。Domain 99不是G1原生相机域，Unitree DDS仍默认Domain 0。
+
+第一版明确只支持三路全部存在：缺路、无效JPEG、源时间戳过期/回退/重复、三路时间差超限均拒绝整包。同一ZMQ包进入ROS时使用相同批次时间戳，下游开启完整组门槛，只输出三路时间戳完全相同的新批次，因此ROS回调交错时不会混合相邻包，也不补假帧。更换G1通常只改`g1_zmq_ros2.endpoint`（当前模板`tcp://192.168.123.164:15555`）和必要的`camera_keys`映射；Domain、topic、网页及采集端保持不变。
+
+实现包含`apps/g1_zmq_ros2_bridge.py`、受管启动脚本、配置/OpenAPI、双进程启停与状态汇总、纯逻辑测试及真实ROS线测。部署前确认无SONIC控制器、手动关节控制或采集任务，旧相机桥正常停止；备份位于4070的`.local-backups/g1-zmq-ros2-20261116-095330`。隔离线测使用临时端口和Domain 101，4项ROS通信测试全部通过，覆盖完整G1 ZMQ→ROS 2→Robot Station ZMQ、Domain隔离、冻结恢复和托管复用；本地26项前端测试及目标后端测试通过。
+
+正式real配置已启用`tcp://192.168.123.164:15555`、Domain 99和三路`CompressedImage`。两个只读工作进程均正常，Domain 99可见三个topic，网页快照明确显示入口与下游均为`waiting`、0包、0/3有效帧。检查时4070的`eno1`保留`192.168.123.100/24`但链路状态为DOWN，到G1地址显示无路由；同时已知G1头部相机仍缺失。因此当前不能宣称实流完成。下一次连接有线并恢复G1三相机后，只需观察入口从`waiting`转为`streaming`，核对三路计数同步增长并完成短采集，不需要再次修改Domain或网页。部署未启动运动、未修改真机授权。
+
+## 2026-11-15 左右 Dex1 电机拒绝使能排查
+
+17:02、17:04 两轮实机记录显示左右 PICO 扳机均有 0～1 连续输入，左右指令已生成。右夹爪有正常位移，左侧始终约 5.296 rad。17:10 在 SONIC 确认退出后重启 G1 的 `dex1_gripper.service`，左右均重新识别，左侧故障继续出现。17:15 用户重启 G1，17:18 再次运行 SONIC 后双侧均无有效开合位移。
+
+G1 上独立 Python 和同类型的原生 C++ 只读订阅均收到左右 `/cmd` 数据，单侧约 49 Hz。SONIC 停止后，临时诊断驱动与直接串口查询均读到左右电机 `merror=8`、反馈 `mode=0`，端电压约 25～25.5 V。零增益、零力矩的短时 FOC 使能检查中，命令模式为 1 时两侧反馈模式仍为 0，故障码持续为 8。电机故障状态与拒绝使能已实测，故障码的该固件定义及触发原因仍待核对。
+
+17:28 用户对夹爪断电再上电期间，Jetson 内核记录 `xHCI host controller not responding`、`HC died; cleaning up`，全部外接 USB 设备掉线，四个夹爪串口消失。17:30 在 SONIC 退出后，对 `tegra-xusb/3610000.usb` 执行解绑并重新绑定，FTDI 四串口、两只 D405 和 USB 集线器恢复识别。原夹爪服务重新发现两侧电机。
+
+17:31 直接串口复查确认左右电机故障码均已从 8 清为 0，零增益、零力矩 FOC 检查均能进入反馈模式 1，结束后返回停机模式 0。读数约 25～25.5 V，官方 Dex1 参数标注工作范围为 24～64 V。故障清除与重新使能已验证，最初触发故障 8 的电气原因尚缺故障瞬间记录。临时诊断服务覆盖已移除，原始 `dex1_gripper.service` 已恢复。
+
+17:33 用户复测运行 `be1b1cb6337c4281b925a2346ef9b295`，双侧扳机均记录到 0～1 输入，机载左右指令持续更新，双侧反馈确认闭合至接近 0 rad、松开后张开至左约 5.35 rad、右约 5.32 rad。17:34 用户再次启动运行 `c153c4988e2f471b9e1d3d63ce9fc9f0`，左右夹爪继续随对应扳机开合，现场联动验证通过。前一轮末尾曾因 PICO 身体追踪失效触发保护停止，后一轮启动后反馈恢复有效。
+
+4070 观察记录在 `/tmp/codex-sonic-monitor-20261115/170153/`，重启后的运行编号为 `5b70f6fcdbff4c43952c3a50d4cb7430`。G1 临时只读指令观察器为 `/tmp/codex-dex1-wire-observer-20261115.py`，输出同名 JSONL，最长运行 30 分钟。直接电机诊断工具为 `/tmp/codex-dex1-voltage`，调用前必须确认 SONIC 退出并停止占用串口的夹爪服务，结束后恢复原服务。当前 SSH 复用通道为 4070 上 `/tmp/codex-unitree-dex1-postboot-20261115.sock`。
+
+## 2026-11-15 PICO 食指扳机连续控制左右 Dex1
+
+用户现场确认 SONIC 已能控制 G1，新增左右 Dex1-1 扳机控制已部署，实机按压测试待续。用户选择稍后启动，诊断观察器已暂停，运行记录保存在 4070 的 `/tmp/codex-sonic-monitor-20261115/160324/`。
+
+- 左右扳机分别对应同侧夹爪，使用原始 0～1 浮点值连续映射，目标 `q = 5.4 × (1 − trigger)` rad。松开对应全开 5.4 rad，压到底对应闭合 0 rad。每周期目标步长最多 0.18 rad，采用 Dex1 官方示例的 kp=5、kd=0.05。
+- `backend/console_dex1.py` 通过外部 serial2dds 的 `rt/dex1/{left,right}/cmd` 控制单电机夹爪。PICO 数据复用现有单一 SDK 子进程，`station_tracking.py` 增加带设备时钟的 `controllers` 状态。真实 SONIC 策略有效运行、左右反馈及输入新鲜时输出，停止或输入失效时结束夹爪指令。
+- G1 的 `dex1_gripper.service` 曾因右电机 ID 0 无回应而重启。用户重新插好右侧供电后，服务同时识别左 ID 1 与右 ID 0，左右 DDS 状态恢复在线。SDK 只读检查已通过，校验时没有创建夹爪命令发布器。
+- 最新软件验证为 76 项后端和 26 项前端测试通过，并完成实际 SDK 消息构造与序列化检查。左右真实按压、完全闭合和松开张开的联动验证等待用户下一次启动。
+- 部署保留已在 4070 安装的 Manager 空闲流量限频修改，当前原生 Manager SHA-256 为 `0875560325f78c08eece751f6c5baf0a974c8e51e5c308d0d557adae591cdbc6`。安装器识别该版本并保留其逻辑。工作台备份位于 `.local-backups/dex1-trigger-20261115-082655`，SONIC helper 备份位于 `.local-backups/station-manager-tracking-20261115-082914`。
+
+下一次现场操作需刷新页面、重新保存当前代码版本的单勾选现场确认，启动 SONIC 并按四键启用策略，然后分别按压左右食指扳机。核对 `sonic.grippers` 的扳机值、目标和实测位置。用户已明确要求连续值，页面百分比取整仅用于显示。
+
+补充启动修复记录。Dex1 首次接入曾与真机预检在同一 Python 进程重复调用 `ChannelFactoryInitialize`，触发 `channel factory init error`。已在 `unitree_g1_transport.initialize_channel` 中共享一个固定网卡和域的 participant，Dex1 与真机预检共同复用。新增回归测试后 77 项后端测试通过，按真实启动顺序的只读检查收到 87 组有效反馈，初始化次数为 1，左右 Dex1 状态有效。修复备份位于 `.local-backups/shared-dds-20261115-085308`。用户选择稍后启动，完整启动和扳机实机联动仍待验证。
+
+## 2026-11-15 G1真实相机链路核验：不是ROS 2 Domain
+
+4070现场只读扫描确认：现有ROS 2 Domain 99上的三个`/camera/*/image_raw`只有Robot Station自身订阅端，没有任何发布者，帧数均为0；常用ROS Domain扫描也未发现G1图像发布者。因此Domain 99是早期备用模板，不是这台G1相机的真实发布域，不能改成DDS Domain 0来解决。
+
+G1机载实际部署为ZMQ链路：`sonic-cameras.service`从头部与两只腕部相机采集并发布原始组合帧到本机`tcp://127.0.0.1:15555`，`gr00t-observation-bridge.service`只读转换为Robot Station/GR00T兼容的`images + timestamps`消息并发布到本机`5555`，状态另在`5557`。该消息键为`ego_view / left_wrist / right_wrist`，与Robot Station现有ZMQ消费者一致；后续只需增加受限网络暴露或转发，不应另造ROS话题。
+
+当前阻塞点在硬件而非网络域：G1只枚举到两只腕部RealSense D405，原服务要求的STYT头部USB相机`/dev/v4l/by-id/usb-STYT_241029_K_USB_Camera_01.00.00-video-index0`不存在，导致`sonic-cameras.service`每5秒重试失败、`15555`无发布者，标准化桥接随后因缺源退出重启。恢复头部相机连接/识别后，先在G1本机验证三路ZMQ，再将只读`5555`安全转发给4070并把real模式切为外部ZMQ；在真实三路帧验证前不宣称相机链路完成。详细说明见[数据采集控制台](docs/data_collection_console.md)。
+
+## 2026-11-15 灵巧手选择与 Dex1 在线检测
+
+SONIC遥操作页顶部新增 `Dex1 / Dex3 / Inspire / Wuji Hand / Sharpa Hand` 五个手部选项，选择保存在浏览器本地且不发送任何手部动作。当前只有Dex1接入后端真实在线检测；其余四项显示“待接入”，不能因G1本体在线而伪造手部在线。后续型号所需的设备适配配置、只读状态检测、控制与安全限位三层要求维护在[灵巧手适配说明](docs/hand_adapters.md)；当前运行范围固定为Dex1，用户再次要求继续开发前不接入其他手型后端。
+
+Dex1-1的串口位于G1机载计算单元，不直接表现为4070的`/dev/ttyUSB*`。官方`dex1_1_service`在G1侧完成serial2dds，4070只读订阅`rt/dex1/left/state`与`rt/dex1/right/state`的`MotorStates_`。两侧均有≤2秒的新鲜有限状态帧才显示“在线”，单侧为“单侧在线”，无帧为“未在线”；本功能不创建cmd发布者、不校准、不移动夹爪。
+
+2026-11-15早期只读验证曾连续4秒未收到两路Dex1状态帧；同日后续复测已持续收到左右各1个电机的真实新鲜反馈，当前页面显示Dex1“在线”。状态仍按≤2秒TTL实时判断，断流会回到离线。前端23项与Dex1解析单测通过；五选项、OpenAPI和说明已同步4070，备份为`.local-backups/hand-selector-sharpa-camera-docs-20261115-1642`，服务重启后HTTP与Mac转发入口正常。重启前无活动控制器/手动控制/采集进程，部署未启动运动。Sharpa Hand为纯前端/契约预留项，尚无设备协议、状态订阅或控制实现。
+
+## 2026-11-13 SONIC 四键启动故障待续
+
+用户在独立 SDK 接收进程版本中再次复测，按 A+B+X+Y 后仍从就绪转为失败，故障码为 `sonic_tracking_lost`。四键已被 Manager 识别，C++ 正常退出，持续有效的 G1 策略反馈尚待验证。用户要求先记录问题，本轮排查到此结束。已实施的修改、测试、最新失败日志和部署版本见 [问题记录](docs/sonic-startup-issue-20261113.md)。
 
 ## 0W. 2026-10-21 GitHub版本同步：SONIC托管遥操作与新手SOP（最新）
 

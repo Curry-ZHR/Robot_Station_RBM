@@ -1,9 +1,10 @@
-import { VIEWS, CAMERAS, SERVICE_DEFS, STAGES, esc, clone, finite, clock, duration, degree, uid, fresh, batteryReading, namedJointValues, jointLabel, safeMediaURL, emptySnapshot } from './console-core.js';
+import { VIEWS, CAMERAS, HAND_DEFS, SERVICE_DEFS, STAGES, esc, clone, finite, clock, duration, degree, uid, fresh, batteryReading, namedJointValues, jointLabel, safeMediaURL, emptySnapshot } from './console-core.js';
 import { StationTools, toolsView, posesPanel, realCommissioningPanel } from './console-tools.js';
 import { ConsoleAPI } from './console-api.js';
 import { conversionView, DataConversionPage } from './console-conversion.js';
 import { NODE_TYPES, templateGraph, validateGraph, executionGraph, WorkflowEditor, WorkflowRunner } from './console-workflow.js';
 import { PlaybackController } from './console-playback.js';
+import { SONIC_CONFIRMATIONS, sonicCommissioningCard, sonicCommissioningDialog, sonicInspectionHTML } from './console-sonic-commissioning.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -20,11 +21,12 @@ profile.groups = Object.fromEntries(profile.groups.map(group => [group.id, group
 const app = {
   view: VIEWS.some(v=>v[0]===location.hash.slice(1)) ? location.hash.slice(1) : 'inference',
   preview: new URLSearchParams(location.search).get('preview') === '1', mode:'sim', snapshot:emptySnapshot(),
-  group:'left_arm', sensor:'head', target:false, targets:Object.fromEntries(profile.body_joints.map(n=>[n,0])),
+  group:'left_arm', sensor:'head', hand:readStore('robot-station-hand-v1','dex1'), target:false, targets:Object.fromEntries(profile.body_joints.map(n=>[n,0])),
   config: readStore('robot-station-console-config-v1', { endpoint:'', model:'', protocol:'named-joint-rad-v1', hz:30, prompt:'', record:false, dataset:'g1_teleop', task:'', fps:30 }),
   dataset:'', episodes:[], total:0, offset:0, search:'', loadingEpisodes:false, episodeError:'', playback:null,
   graph:readStore('robot-station-workflow-v1',null), flowSelection:null, flowLog:[], busy:false, job:null, localEvents:[], renderId:0,
 };
+if(!HAND_DEFS.some(row=>row.id===app.hand))app.hand='dex1';
 if (!app.graph || validateGraph(app.graph).length) app.graph=templateGraph('inference');
 const api = new ConsoleAPI({profile,preview:app.preview,mode:app.mode});
 let robotScene=null, playback=null, editor=null, runner=null, pollBusy=false, conversionPage=null, stationTools=null;
@@ -76,7 +78,22 @@ function render(){
 function inferenceView(){return `<div class="inference-layout"><div class="stack"><section class="card">${cardHead('现场观测','scan-eye',badge('3 路相机','blue'))}<div class="card-body">${camerasHTML()}<div class="pipeline"><span class="pipeline-box">三路图像 + 机器人状态</span>${icon('arrow-right')}<span class="pipeline-box">任务模型</span>${icon('arrow-right')}<span class="pipeline-box">动作适配</span>${icon('arrow-right')}<span class="pipeline-box">SONIC → G1</span></div></div></section><section class="card">${cardHead('任务模型','sparkles',`<span data-model-badge>${badge('未连接')}</span>`)}<div class="card-body"><div class="section-label"><span>01</span> 模型连接</div><div class="fields">${field('模型服务地址','endpoint','url','placeholder="http://工作站地址:端口" autocomplete="off"')}${field('模型 / 检查点标识','model','text','placeholder="由后端配置的模型标识"')}<label class="field">动作协议<select data-config="protocol"><option value="named-joint-rad-v1">具名关节 · rad</option><option value="body-command-v1">SONIC 身体指令</option><option value="custom-adapter-v1">自定义动作适配器</option></select></label>${field('期望执行频率（Hz）','hz','number','min="1" max="200" step="1"')}</div><div class="row between section-gap"><span class="help" style="margin:0">协议、维度和单位由执行端握手校验</span><div class="row">${commandButton('inference','disconnect','断开','sm')}${commandButton('inference','connect',icon('plug')+'连接模型','soft sm')}</div></div><div class="divider"></div><div class="section-label"><span>02</span> 任务指令</div><label class="field"><span class="sr-label">描述机器人需要完成的任务</span><textarea class="model-prompt" data-config="prompt" placeholder="例如：将桌面上的物体放入右侧收纳盒">${esc(app.config.prompt)}</textarea></label><div class="row between section-gap"><label class="check-label"><input type="checkbox" data-config="record" ${app.config.record?'checked':''}> 同时记录推理过程</label><span class="tiny muted">记录能力由后端提供</span></div></div></section><section class="card">${cardHead('动作接口约定','git-compare-arrows',badge('适配器校验','blue'))}<div class="card-body"><div class="contract-line"><span>输入</span><b>camera × 3 + named state + task</b></div><div class="contract-line"><span>输出</span><b>具名关节 / 身体指令 → 适配器</b></div><div class="contract-line"><span>全身执行</span><b>SONIC 策略 → G1 · 29 DOF</b></div><div class="contract-line"><span>握手结果</span><b data-text="adapter-status">待校验</b></div><div class="contract-line"><span>输出维度 / 单位 / 频率</span><b data-text="adapter-schema">-- / -- / --</b></div><p class="help">执行端需核对动作语义、关节名称、单位、频率与限幅，并确认控制权后开放运行。</p></div></section></div><div class="stack"><section class="card">${cardHead('任务执行','play',`<span data-inference-badge>${badge('待准备')}</span>`)}<div class="card-body"><div class="execution-block"><div class="row between"><span class="tiny muted">TASK MODEL</span><span class="dot" data-model-dot></span></div><div class="big" data-text="model-state">未连接 <small>任务模型</small></div><p class="help" data-text="model-detail">连接模型并取得任务控制权后开始</p></div><div class="metric-grid"><div class="metric"><b data-text="steps">0</b><small>执行步数</small></div><div class="metric"><b data-text="latency">--</b><small>延迟 / ms</small></div><div class="metric"><b data-text="frequency">--</b><small>反馈 / Hz</small></div></div><div class="row">${commandButton('inference','start',icon('play')+'开始推理','primary full')}${commandButton('inference','stop',icon('square')+'停止','full')}</div><p class="help" data-infer-reason>等待执行端就绪</p></div></section><section class="card">${cardHead('SONIC 全身执行','cpu',badge('LOWER LAYER','purple'))}<div class="card-body"><div class="kv"><span>控制器</span><strong data-text="controller">未接入</strong></div><div class="kv"><span>机器人反馈</span><strong data-text="feedback">未连接</strong></div><div class="kv"><span>身体关节</span><strong data-text="joint-count">-- / 29</strong></div><div class="kv"><span>控制源</span><strong data-text="owner">未接管</strong></div><div class="kv"><span>执行模式</span><strong data-text="robot-mode">OFF</strong></div><div class="divider"></div>${commandButton('robot','claim',icon('shield-check')+'申请任务模型控制权','soft full',{owner:'task-model'})}<div class="row between" style="margin-top:10px"><a href="#startup" class="tiny">前往自检与启动 →</a><a href="#body" class="tiny">查看全身关节 →</a></div></div></section><section class="card">${cardHead('最近事件','activity',`<button class="btn text sm" data-action="events">全部事件</button>`)}<div class="card-body" data-events-mini>${empty('等待执行端事件','activity')}</div></section></div></div>`;}
 function empty(message,ico='inbox'){return `<div class="empty">${icon(ico)}${esc(message)}</div>`;}
 function summaryCard(ico,label,value,unit=''){return `<div class="card summary"><div class="summary-icon">${icon(ico)}</div><div><b>${value}<span class="unit">${unit}</span></b><small>${label}</small></div></div>`;}
-function startupView(){return `<div class="summary-strip">${summaryCard('list-checks','检查通过',textBinding('check-count'),'项')}${summaryCard('camera','相机画面',textBinding('camera-count'),'/ 3')}${summaryCard('person-standing','关节反馈',textBinding('joint-count-small'),'/ 29')}${summaryCard('shield','控制源',textBinding('owner-short'))}</div><section class="card">${cardHead('启动向导','route',`<span data-deployment-badge>${badge('等待自检')}</span>`)}<div class="card-body"><div class="stage-list" data-stages></div><div class="row wrap section-gap">${commandButton('self_check','run',icon('list-checks')+'重新自检','')}${commandButton('deployment','prepare',icon('play')+'按步骤准备 SONIC','primary',{allow_motion:false})}${commandButton('deployment','cancel','取消准备','')}<span class="tiny muted" data-text="job-message">准备过程不申请运动控制权</span></div><p class="help">向导准备容器、PC Service 和只读订阅，不启动运动控制。设备未连接时显示等待设备，接入后可重新检查。</p><details class="section-gap"><summary>查看准备日志</summary><pre class="runtime-log" data-deployment-log>尚无准备任务</pre></details></div></section><section class="card section-gap">${cardHead('自检清单','clipboard-check',`<small>真实状态由 4070 执行端返回</small>`)}<div class="table-scroll"><table class="check-table"><thead><tr><th>检查项</th><th>状态</th><th>说明 / 下一步</th><th>来源</th></tr></thead><tbody data-checks></tbody></table></div></section><section class="card section-gap">${cardHead('到现场后的连接顺序','cable')}<div class="card-body steps-help"><div><b>01 · 连接网络与设备</b><p>4070 有线接 G1 的 192.168.123 网段；另一网卡与 PICO 4 接入同一局域网，确认路由与发现接口。</p></div><div><b>02 · 检查 PICO 与三路相机</b><p>打开 XRoboToolkit，完成腿部追踪器配对、标定与姿态检查，确认头部和左右腕画面。</p></div><div><b>03 · 选择任务并申请控制权</b><p>先验证只读反馈，再进行现场初始化与控制源切换。采集和推理分别运行，各自确认就绪条件。</p></div></div></section>`;}
+function startupView(){return `<div class="summary-strip">${summaryCard('list-checks','检查通过',textBinding('check-count'),'项')}${summaryCard('camera','相机画面',textBinding('camera-count'),'/ 3')}${summaryCard('person-standing','关节反馈',textBinding('joint-count-small'),'/ 29')}${summaryCard('shield','控制源',textBinding('owner-short'))}</div><section class="card">${cardHead('启动向导','route',`<span data-deployment-badge>${badge('等待自检')}</span>`)}<div class="card-body"><div class="stage-list" data-stages></div><div class="row wrap section-gap">${commandButton('self_check','run',icon('list-checks')+'重新自检','')}${commandButton('deployment','prepare',icon('play')+'按步骤准备 SONIC','primary',{allow_motion:false})}${commandButton('deployment','cancel','取消准备','')}<span class="tiny muted" data-text="job-message">准备过程不申请运动控制权</span></div><p class="help">向导准备容器、PC Service 和只读订阅，不启动运动控制。设备未连接时显示等待设备，接入后可重新检查。</p><details class="section-gap"><summary>查看准备日志</summary><pre class="runtime-log" data-deployment-log>尚无准备任务</pre></details></div></section>
+<section class="card section-gap">
+ ${cardHead('启动操作准备','clipboard-check')}
+ <div class="card-body">
+  <ol class="startup-preparation-steps">
+   <li>点击“按步骤准备 SONIC”，准备容器、XRoboToolkit PC Service 和机器人状态订阅。</li>
+   <li>戴上 PICO，完成手柄、腿部追踪器配对和身体标定，打开 XRoboToolkit，连接 4070 的 PC Service，开启身体追踪和姿态发送。确认网站“PICO 身体追踪”收到有效数据。</li>
+   <li>打开“连接与标定配置”，在真机配置中勾选“已在现场完成 PICO 与腿部追踪器标定”，保存并重新接入。</li>
+   <li>确定G1挂在龙门架上，按这台 G1 的固件流程进入调试模式，确认其他低层控制程序已退出。</li>
+   <li>在“SONIC 遥操作 → 真机遥操作”中点击“真机现场确认”的“检查并确认”，保存后启动控制器</li>
+   <li>按 手柄A+B+X+Y 启用策略</li>
+   <li><strong>按 手柄A+X 进入身体跟随</strong></li>
+  </ol>
+ </div>
+</section>
+<section class="card section-gap">${cardHead('自检清单','clipboard-check',`<small>真实状态由 4070 执行端返回</small>`)}<div class="table-scroll"><table class="check-table"><thead><tr><th>检查项</th><th>状态</th><th>说明 / 下一步</th><th>来源</th></tr></thead><tbody data-checks></tbody></table></div></section><section class="card section-gap">${cardHead('到现场后的连接顺序','cable')}<div class="card-body steps-help"><div><b>01 · 连接网络与设备</b><p>4070 有线接 G1 的 192.168.123 网段；另一网卡与 PICO 4 接入同一局域网，确认路由与发现接口。</p></div><div><b>02 · 检查 PICO 与三路相机</b><p>打开 XRoboToolkit，完成腿部追踪器配对、标定与姿态检查，确认头部和左右腕画面。</p></div><div><b>03 · 选择任务并申请控制权</b><p>先验证只读反馈，再进行现场初始化与控制源切换。采集和推理分别运行，各自确认就绪条件。</p></div></div></section>`;}
 function serviceCards(ids){
  return SERVICE_DEFS.filter(([id])=>ids.includes(id)).map(([id,label,ico,description])=>`<article class="card service-card" data-service-card="${id}">
   <div class="service-icon">${icon(ico)}</div><div class="row between"><h3>${label}</h3><span data-service-badge="${id}">${badge('待接入')}</span></div>
@@ -94,16 +111,17 @@ function machineView(){
   <div class="row wrap section-gap"><a class="btn" href="#sensors">${icon('camera')}查看三路画面</a><a class="btn" href="#conversion">${icon('repeat-2')}数据格式转换</a></div>
  </section>`;
 }
+function handSelector(){return `<div class="hand-selector" aria-label="灵巧手型号选择"><div class="hand-selector-heading"><span>${icon('hand')}灵巧手型号</span><small data-hand-selection-detail>选择配置不发送动作</small></div><div class="hand-options" role="radiogroup">${HAND_DEFS.map(row=>`<button type="button" class="hand-option ${app.hand===row.id?'selected':''}" data-action="hand-select" data-hand-option="${row.id}" data-hand-id="${row.id}" role="radio" aria-checked="${app.hand===row.id}"><span class="hand-status-dot" data-hand-dot></span><span><b>${esc(row.label)}</b><small data-hand-state>${row.backend?'检测中':'待接入'}</small></span></button>`).join('')}</div></div>`;}
 function teleopView(){
  const sim=app.mode==='sim';
  return `<div class="teleop-mode-bar"><div class="teleop-tabs" role="tablist" aria-label="SONIC 遥操作环境">
   <button id="teleop-tab-sim" role="tab" aria-controls="teleop-panel" aria-selected="${sim}" class="teleop-tab ${sim?'active':''}" data-action="teleop-mode" data-teleop-mode="sim">${icon('box')}<span>仿真遥操作<small>MuJoCo 模拟 G1</small></span></button>
   <button id="teleop-tab-real" role="tab" aria-controls="teleop-panel" aria-selected="${!sim}" class="teleop-tab ${!sim?'active':''}" data-action="teleop-mode" data-teleop-mode="real">${icon('bot')}<span>真机遥操作<small>有线连接 G1</small></span></button>
- </div><a class="btn sm" href="#startup">${icon('list-checks')}自检与软件准备</a></div>
+ </div>${handSelector()}<a class="btn sm" href="#startup">${icon('list-checks')}自检与软件准备</a></div>
  <div id="teleop-panel" role="tabpanel" aria-labelledby="teleop-tab-${app.mode}">
-  <div class="teleop-context ${sim?'':'real'}">${icon(sim?'box':'shield-check')}<div><b>${sim?'隔离仿真遥操作':'真机遥操作'}</b><p>${sim?'启动无窗口 MuJoCo 与 SONIC，DDS 仅绑定 lo；在下方查看实际测量姿态。':'SONIC启动会进入默认站姿并动作手部，须通过专项现场验收并明确确认。'}PICO连接并完成标定后启动输入进程；原手柄开始/模式操作仍有效。仅切换标签不会启动会话。</p></div></div>
+  <div class="teleop-context ${sim?'':'real'}">${icon(sim?'box':'shield-check')}<div><b>${sim?'隔离仿真遥操作':'真机遥操作'}</b><p>${sim?'启动无窗口 MuJoCo 与 SONIC，DDS 仅绑定 lo；在下方查看实际测量姿态。':'SONIC启动会进入默认站姿并动作手部，请先完成现场确认，再明确启动。'}PICO连接并完成标定后启动输入进程；原手柄开始/模式操作仍有效。仅切换标签不会启动会话。</p></div></div>
   <div class="summary-strip">${summaryCard('cpu','SONIC 会话',textBinding('sonic-phase'))}${summaryCard('radio-tower','PICO 身体追踪',textBinding('teleop-tracking'))}${summaryCard('activity','有效控制反馈',textBinding('sonic-feedback-state'))}${summaryCard('shield','当前控制源',textBinding('owner-short'))}</div>
-  <section aria-label="SONIC 运行服务"><div class="row between service-heading"><h2 class="card-title">${icon('layers')}SONIC 运行服务</h2><span class="tiny muted">容器与 XR 为两种环境共用</span></div><div class="service-grid">${serviceCards(['docker','pc_service','controller'])}</div></section>
+   <section aria-label="SONIC 运行服务"><div class="row between service-heading"><h2 class="card-title">${icon('layers')}SONIC 运行服务</h2><span class="tiny muted">容器与 XR 为两种环境共用</span></div><div class="service-grid ${sim?'':'has-commissioning'}">${serviceCards(['docker','pc_service'])}${sim?'':sonicCommissioningCard()}${serviceCards(['controller'])}</div></section>
   <div class="equal-columns section-gap"><section class="card">${cardHead(sim?'MuJoCo 实测姿态':'G1 实测姿态','person-standing',`<span class="badge" data-text="sonic-pose-source">等待反馈</span>`)}<div class="robot-viewer teleop-robot-viewer" data-robot-scene><div class="model-note"><span class="badge" data-text="sonic-pose-freshness">参考模型 · 无有效测量</span><span class="badge viewer-rate" data-viewer-render-fps title="浏览器实际完成绘制的频率，不是MuJoCo物理步进或SONIC策略频率">绘制 -- FPS</span><span class="badge viewer-rate" data-viewer-pose-hz title="浏览器应用新测量姿态的频率；同一源时间戳只计一次，不是后端DDS接收频率">姿态 -- Hz</span></div><div class="viewer-toolbar"><span>拖动旋转 · 滚轮缩放 · 29 个身体关节</span></div></div></section>
   <section class="card">${cardHead('控制器反馈与启停','route',`<span data-sonic-phase-badge>${badge('待启动')}</span>`)}<div class="card-body">
    <p class="help" data-text="sonic-session-message">等待工作站状态</p>
@@ -207,6 +225,17 @@ function update(){
  const workflow=app.workflowJob||s.workflow;bindText('workflow-state',workflow&&workflow.state!=='idle'?statusLabel(workflow.state):'未提交');
  if(editor&&workflow?.graph_id===app.graph.id&&workflow.node_states&&editor.liveSignature!==JSON.stringify(workflow)){editor.execution='live';editor.states=workflow.node_states;editor.liveSignature=JSON.stringify(workflow);editor.paint();if(workflow.message)flowLog(workflow.message);}
  if(app.view==='teleop'){
+  const handOptions=s.hands?.options||{};
+  $$('[data-hand-option]').forEach(el=>{const id=el.dataset.handOption,row=handOptions[id]||HAND_DEFS.find(item=>item.id===id)||{};const selected=id===app.hand;el.classList.toggle('selected',selected);el.setAttribute('aria-checked',String(selected));const state=row.state||'planned';const label={online:'在线',partial:'单侧在线',offline:'未在线',planned:'待接入'}[state]||'待检测';const stateEl=$('[data-hand-state]',el);if(stateEl)stateEl.textContent=label;const dot=$('[data-hand-dot]',el);if(dot)dot.className='hand-status-dot '+(state==='online'?'online':state==='partial'?'partial':state==='offline'?'offline':'planned');});
+  const selectedHand=handOptions[app.hand],gripperControl=app.hand==='dex1'?sonic.grippers:null;
+  const gripperDetail=gripperControl?.active?`左扳机 ${Math.round(gripperControl.sides.left.trigger*100)}% · 右扳机 ${Math.round(gripperControl.sides.right.trigger*100)}%`:gripperControl?.message;
+  bindText('hand-selection-detail',[selectedHand?.detail||(app.hand==='dex1'?'等待 G1 Dex1 状态帧':'前端选项已预留，后端待接入'),gripperDetail].filter(Boolean).join(' · '));
+  const gate=sonic.gate||{};
+  const commissioningBadge=$('[data-sonic-commissioning-badge]');
+  if(commissioningBadge)commissioningBadge.innerHTML=badge(gate.ready?'已确认':'待确认',gate.ready?'success':'warning');
+  bindText('sonic-commissioning-detail',gate.ready?'有效至 '+new Date(gate.expires_at_unix*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}):gate.message||'检查机器人状态并保存现场确认');
+  const commissioningButton=$('[data-action="sonic-commissioning"]');
+  if(commissioningButton){const reason=api.can('sonic_commissioning','inspect');commissioningButton.disabled=app.busy||!!reason;commissioningButton.title=reason;}
   bindText('sonic-phase',statusLabel(sonic.phase||'stopped'));bindText('sonic-session-message',sonic.detail||sonic.message||'尚未启动托管SONIC会话');
   bindText('sonic-feedback-state',sonic.feedback_valid?'有效':'等待反馈');bindText('sonic-process',sonic.process_running?'运行中':'未运行');bindText('sonic-initialized',sonic.initialized?'已完成':'尚未完成');
   bindText('sonic-index',feedback.control_index??'--');bindText('sonic-rate',finite(feedback.frequency_hz)?feedback.frequency_hz.toFixed(1)+' Hz':'--');bindText('sonic-age',finite(feedback.feedback_age_seconds)?(feedback.feedback_age_seconds*1000).toFixed(0)+' ms':'--');
@@ -241,7 +270,41 @@ function eventHTML(events){return events.length?`<div class="event-list">${event
 function toast(message,tone=''){const el=document.createElement('div');el.className='toast '+tone;el.setAttribute('role',tone==='danger'?'alert':'status');el.textContent=message;$('.toast-stack').append(el);setTimeout(()=>el.remove(),6500);}
 function localEvent(title,detail='',level='info'){app.localEvents.unshift({id:uid(),at:new Date().toISOString(),title,detail,level});app.localEvents=app.localEvents.slice(0,60);}
 function modal(title,content,footer='',wide=false){$('#overlay-root').innerHTML=`<div class="overlay" data-overlay><section class="modal ${wide?'wide':''}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><header class="modal-header"><h2>${esc(title)}</h2><button class="icon-button" data-action="close-modal" aria-label="关闭弹窗">${icon('x')}</button></header><div class="modal-body">${content}</div>${footer?`<footer class="modal-footer">${footer}</footer>`:''}</section></div>`;icons();$('.modal button,.modal textarea,.modal input')?.focus();}
-function closeModal(){$$('#overlay-root video').forEach(v=>{v.pause();v.removeAttribute('src');v.load();});$('#overlay-root').innerHTML='';}
+function closeModal(){$$('#overlay-root video').forEach(v=>{v.pause();v.removeAttribute('src');v.load();});$('#overlay-root').innerHTML='';app.sonicCommissioning=null;}
+function updateSonicConfirmation(){
+ const button=$('[data-action="sonic-commissioning-save"]');
+ if(!button)return;
+ const checks=$$('[data-sonic-confirmation]');
+ button.disabled=app.busy||!app.sonicCommissioning?.inspection?.ready||checks.length!==SONIC_CONFIRMATIONS.length||checks.some(input=>!input.checked);
+ const retry=$('[data-action="sonic-commissioning-inspect"]');
+ if(retry)retry.disabled=app.busy;
+}
+async function sonicCommissioningCommand(action){
+ const context=app.sonicCommissioning;
+ if(!context||context.mode!==app.mode||context.preview!==app.preview)throw new Error('运行环境已变化，请重新打开现场确认');
+ const payload=action==='approve'?{confirmed:true,confirmations:Object.fromEntries($$('[data-sonic-confirmation]').map(input=>[input.dataset.sonicConfirmation,input.checked]))}:{};
+ if(action==='approve'&&(!context.inspection?.ready||Object.values(payload.confirmations).some(value=>!value)))throw new Error('请完成 SDK 反馈检查并勾选现场确认');
+ context.inspection=null;
+ app.activeCommands=(app.activeCommands||0)+1;app.busy=true;update();updateSonicConfirmation();
+ const status=$('[data-sonic-inspection]');if(status)status.textContent=action==='approve'?'正在重新检查机器人状态并保存…':'正在读取机器人状态…';
+ try{
+  const result=await api.command('sonic_commissioning',action,payload);
+  app.snapshot=await api.loadSnapshot();
+  if(app.sonicCommissioning!==context)return;
+  context.inspection=result.inspection;
+  const holder=$('[data-sonic-inspection]');if(holder)holder.innerHTML=sonicInspectionHTML(result.inspection);
+  if(action==='approve'){closeModal();toast(result.message);localEvent('SONIC现场确认已保存','请通过启动控制器进入真机启动流程','success');}
+ }catch(error){
+  if(app.sonicCommissioning===context){const holder=$('[data-sonic-inspection]');if(holder)holder.textContent=error.message||'检查未完成，请重试';}
+  throw error;
+ }finally{app.activeCommands--;app.busy=app.activeCommands>0;update();updateSonicConfirmation();}
+}
+async function openSonicCommissioning(){
+ const reason=api.can('sonic_commissioning','inspect');if(reason)throw new Error(reason);
+ modal('SONIC 真机现场确认',sonicCommissioningDialog(),'<button class="btn" data-action="close-modal">取消</button><button class="btn" data-action="sonic-commissioning-inspect">重新检查</button><button class="btn primary" data-action="sonic-commissioning-save" disabled>确认并保存</button>');
+ app.sonicCommissioning={mode:app.mode,preview:app.preview,inspection:null};
+ await sonicCommissioningCommand('inspect');
+}
 async function poll(){
  if(pollBusy||app.busy||document.hidden)return;pollBusy=true;
  const previewAtStart=app.preview,modeAtStart=app.mode;
@@ -354,7 +417,7 @@ async function runCommand(scope,action,payload={}){
  if(scope==='robot'&&action==='release'){payload={lease_token:app.leaseToken};app.leaseToken=null;app.liveManual=false;manualPending=false;}
  if(scope==='workflows'&&action==='cancel')payload={run_id:app.workflowJob?.run_id};
  if(scope==='workflows'&&action==='run'){const errors=validateGraph(app.graph);if(errors.length)throw new Error(errors[0]);payload={graph:executionGraph(app.graph)};}
- if(scope==='services'&&action==='start'&&payload.service_id==='controller'&&app.mode==='real'&&!app.preview&&!payload.confirmed_real_start){modal('确认启动真机 SONIC','<p>程序会释放原运动控制模式、进入默认站姿并动作手部。请确认SONIC专项现场授权有效、原控制源已退出、人员与停止条件就绪。</p>','<button class="btn" data-action="close-modal">取消</button><button class="btn primary" data-action="confirm-sonic-real">确认现场条件并启动</button>');return;}
+ if(scope==='services'&&action==='start'&&payload.service_id==='controller'&&app.mode==='real'&&!app.preview&&!payload.confirmed_real_start){modal('确认启动真机 SONIC','<p>程序会释放原运动控制模式、进入默认站姿并动作手部。请确认现场记录已保存，G1 已可靠支撑并处于调试模式。</p>','<button class="btn" data-action="close-modal">取消</button><button class="btn primary" data-action="confirm-sonic-real">确认现场条件并启动</button>');return;}
  const commandEpoch=app.commandEpoch||0;if(scope==='safety')app.commandEpoch=commandEpoch+1;
  if(scope==='services'&&action==='stop')app.stoppingService=payload.service_id;
  app.activeCommands=(app.activeCommands||0)+1;app.busy=true;update();
@@ -401,6 +464,10 @@ async function handleClick(event){
   if(action==='preview')await switchPreview();
   if(action==='refresh'){api.v1Unavailable=false;await poll();toast('状态已刷新');}
   if(action==='teleop-mode')await switchMode(target.dataset.teleopMode);
+  if(action==='hand-select'){const id=target.dataset.handId;if(HAND_DEFS.some(row=>row.id===id)){app.hand=id;saveStore('robot-station-hand-v1',id);update();toast(`已选择 ${HAND_DEFS.find(row=>row.id===id).label}；当前选择不发送手部动作`);}return;}
+  if(action==='sonic-commissioning')await openSonicCommissioning();
+  if(action==='sonic-commissioning-inspect')await sonicCommissioningCommand('inspect');
+  if(action==='sonic-commissioning-save')await sonicCommissioningCommand('approve');
   if(action==='sonic-logs'){const component=$('[data-sonic-log-component]').value;const result=app.preview?{log:'界面预演：'+component+' / 合成SONIC会话，不执行真实进程'}:await api.request('/api/v1/console/controller/logs?'+new URLSearchParams({mode:app.mode,component}));$('[data-sonic-log]').textContent=result.log||'当前组件暂无日志';}
   if(action==='confirm-sonic-real'){closeModal();await runCommand('services','start',{service_id:'controller',confirmed_real_start:true});}
   if(action==='close-modal')closeModal();
@@ -429,6 +496,7 @@ async function handleClick(event){
 }
 function handleInput(event){
  const el=event.target;
+ if(el.hasAttribute('data-sonic-confirmation'))updateSonicConfirmation();
  if(el.dataset.config){app.config[el.dataset.config]=el.type==='checkbox'?el.checked:el.value;saveStore('robot-station-console-config-v1',app.config);update();}
  if(el.hasAttribute('data-episode-search')){app.search=el.value;renderEpisodes();}
  if(el.hasAttribute('data-target-joint')||el.hasAttribute('data-target-slider')){

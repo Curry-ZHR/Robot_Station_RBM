@@ -5,6 +5,7 @@ import argparse
 import base64
 from collections import deque
 import json
+import fcntl
 from pathlib import Path
 import signal
 import socket
@@ -13,6 +14,7 @@ import threading
 import time
 
 from console_support import atomic_json, finite, now, read_json
+from console_pico import active_owner, tracking_path
 
 # Unitree SDK2 example/g1/low_level/g1_low_level_example.py: G1JointIndex.
 # This explicit hardware mapping is independent of the web URDF traversal order.
@@ -28,7 +30,7 @@ class PassiveProbe:
         self.root, self.directory, self.config, self.mode = Path(root), Path(directory), config, mode
         self.lock = threading.RLock()
         self.stop = threading.Event()
-        self.data = {"mode": mode, "worker_version":config.get("_worker_version"), "robot": {}, "battery": {}, "pico": {}, "controller": {}, "cameras": {}, "errors": {}}
+        self.data = {"mode": mode, "worker_version":config.get("_worker_version"), "robot": {}, "battery": {}, "pico": {}, "controller": {}, "cameras": {}, "hands": {}, "errors": {}}
         self.previous = {}
 
     def update(self, key, value):
@@ -38,6 +40,31 @@ class PassiveProbe:
     def error(self, key, error):
         with self.lock:
             self.data["errors"][key] = str(error)[:400]
+
+    def dex1_state(self, side, msg, interface):
+        states = list(getattr(msg, "states", []) or [])
+        if not states or any(not finite(getattr(motor, "q", None)) for motor in states):
+            return
+        motors = []
+        for motor in states:
+            row = {"position_rad": float(motor.q)}
+            for key, value in (("velocity_rad_s", getattr(motor, "dq", None)),
+                               ("effort_nm", getattr(motor, "tau_est", None)),
+                               ("temperature_c", getattr(motor, "temperature", None))):
+                if finite(value):
+                    row[key] = float(value)
+            lost = getattr(motor, "lost", None)
+            if isinstance(lost, int) and lost >= 0:
+                row["lost_frames"] = lost
+            motors.append(row)
+        stamp = now()
+        with self.lock:
+            dex1 = self.data["hands"].setdefault("dex1", {
+                "id": "dex1", "transport": "G1 serial2dds / Unitree DDS", "sides": {},
+                "topics": {"left": "rt/dex1/left/state", "right": "rt/dex1/right/state"}})
+            dex1["sides"][side] = {"observed_at": stamp, "motor_count": len(motors), "motors": motors,
+                                    "source": f"DDS {interface}:rt/dex1/{side}/state"}
+            dex1["observed_at"] = stamp
 
     def run_dds(self):
         while not self.stop.is_set():
@@ -55,6 +82,7 @@ class PassiveProbe:
         try:
             from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
             from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_, BmsState_
+            from unitree_sdk2py.idl.unitree_go.msg.dds_ import MotorStates_
             interface = self.config["interface"]
             if not Path("/sys/class/net", interface).exists():
                 raise RuntimeError(f"网卡不存在：{interface}")
@@ -92,6 +120,11 @@ class PassiveProbe:
                                                 "source": f"DDS {interface}:{source}", "current_a": float(msg.current) / 1000})
                 sub = ChannelSubscriber(topic, BmsState_)
                 sub.Init(bms, 10)
+                subscribers.append(sub)
+            for side in ("left", "right"):
+                topic = f"rt/dex1/{side}/state"
+                sub = ChannelSubscriber(topic, MotorStates_)
+                sub.Init(lambda msg, hand_side=side: self.dex1_state(hand_side, msg, interface), 10)
                 subscribers.append(sub)
             self.stop.wait()
             for sub in subscribers:
@@ -145,8 +178,28 @@ class PassiveProbe:
 
     def run_pico(self):
         # Device clock must advance; repeated SDK arrays do not count as new tracking.
+        console = self.directory.parent.parent
+        console.mkdir(parents=True, exist_ok=True)
+        shared = console / 'pico-passive.json'
         while not self.stop.is_set():
+            owner = active_owner(console)
+            if owner:
+                self.update('pico', {**read_json(tracking_path(console, owner)), 'sdk_owner': owner['run_id'],
+                    'calibration_confirmed': self.config.get('pico_calibration_confirmed', False)})
+                self.stop.wait(.1)
+                continue
+            sdk_lock = (console / 'pico-sdk.lock').open('a')
+            xrt = None
             try:
+                try:
+                    fcntl.flock(sdk_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    self.update('pico', {**read_json(shared),
+                        'calibration_confirmed': self.config.get('pico_calibration_confirmed', False)})
+                    self.stop.wait(.1)
+                    continue
+                if active_owner(console):
+                    continue
                 with socket.create_connection(("127.0.0.1", 60061), timeout=.3):
                     pass
                 import numpy as np
@@ -155,6 +208,8 @@ class PassiveProbe:
                 previous = None
                 consecutive = 0
                 while not self.stop.wait(.1):
+                    if active_owner(console):
+                        break
                     stamp = int(xrt.get_body_timestamp_ns())
                     if not xrt.is_body_data_available() or stamp <= 0 or stamp == previous:
                         continue
@@ -168,12 +223,20 @@ class PassiveProbe:
                         continue
                     norms=np.linalg.norm(poses[:,3:7],axis=1)
                     if consecutive<2 or not ((norms>.5)&(norms<1.5)).all():continue
-                    self.update("pico", {"body_ready": True, "observed_at": now(), "body_timestamp_ns": stamp,
+                    record = {"body_ready": True, "observed_at": now(), "body_timestamp_ns": stamp,
                                          "device_timestamp_ns":int(xrt.get_time_stamp_ns()),
-                                         "source": "XRoboToolkit SDK", "calibration_confirmed": self.config.get("pico_calibration_confirmed", False)})
+                                         "source": "XRoboToolkit SDK", "calibration_confirmed": self.config.get("pico_calibration_confirmed", False)}
+                    self.update('pico', record)
+                    atomic_json(shared, record)
             except Exception as exc:
                 self.error("pico", exc)
                 self.stop.wait(5)
+            finally:
+                try:
+                    if xrt is not None:
+                        xrt.close()
+                finally:
+                    sdk_lock.close()
 
     def run_cameras(self):
         try:

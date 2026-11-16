@@ -1,11 +1,12 @@
-import { CAMERAS, SERVICE_DEFS, STAGES, emptySnapshot, clone, uid, day } from './console-core.js';
+import { CAMERAS, HAND_DEFS, SERVICE_DEFS, STAGES, emptySnapshot, clone, uid, day } from './console-core.js';
+import { SONIC_CONFIRMATIONS } from './console-sonic-commissioning.js';
 
 export const PREVIEW_COMMANDS = ['self_check.run', 'deployment.prepare', 'deployment.cancel', 'robot.connect', 'robot.initialize', 'robot.claim', 'robot.release', 'robot.set_mode', 'robot.apply_pose', 'inference.connect', 'inference.disconnect', 'inference.start', 'inference.stop', 'collection.prepare', 'collection.start', 'collection.save', 'collection.discard', 'collection.end', 'safety.stop', ...SERVICE_DEFS.flatMap(([id]) => [`services.${id}.start`, `services.${id}.stop`]), 'workflows.run'];
 export class PreviewRuntime {
   constructor(profile, saved = {}) {
     this.profile = profile; this.startedAt = Date.now(); this.recordStart = 0; this.taskStart = 0; this.fault = '';
     this.state = emptySnapshot(); this.state.source = 'preview'; this.state.backend_connected = true;
-    this.state.capabilities.commands = PREVIEW_COMMANDS; this.state.robot = { connected: true, owner: null, mode: 'OFF', initialized: true, initialization_profile_id:'preview-only', joints: [] };
+    this.state.capabilities.commands = [...PREVIEW_COMMANDS, 'sonic_commissioning.inspect', 'sonic_commissioning.approve']; this.state.robot = { connected: true, owner: null, mode: 'OFF', initialized: true, initialization_profile_id:'preview-only', joints: [] };
     this.state.battery = { percent: 72, low_percent: 20, critical_percent: 10, source: '界面预演', charging: false };
     this.state.model = { connected: false, state: 'disconnected', steps: 0, latency_ms: null, frequency_hz: null, recording: false };
     this.state.deployment = { state: 'ready', steps: STAGES.map(([id, label]) => ({ id, label, state: 'succeeded' })) };
@@ -14,7 +15,8 @@ export class PreviewRuntime {
     this.episodes = Array.isArray(saved.episodes) ? saved.episodes : [0, 1, 2].map(index => this.makeEpisode(index));
     this.state.services = Object.fromEntries(SERVICE_DEFS.map(([id]) => [id, { state: id === 'controller' ? 'ready' : 'running', label: '界面预演' }]));
     this.state.services.controller={state:'stopped',owned:true,start_allowed:true,stop_allowed:false,phase:'stopped'};
-    this.state.sonic={phase:'stopped',stop_confirmed:true,feedback:{}};
+    this.state.sonic={phase:'stopped',stop_confirmed:true,feedback:{},gate:{ready:false,message:'请完成现场确认（界面预演）'}};
+    this.state.hands={selected:'dex1',options:Object.fromEntries(HAND_DEFS.map(row=>[row.id,{...row,backend_supported:row.backend,state:row.id==='dex1'?'online':'planned',online:row.id==='dex1',detail:row.id==='dex1'?'左右 Dex1 状态帧在线（界面预演）':'前端选项已预留，后端待接入'}]))};
     this.event('info', '界面预演已开启', '全部状态与视频均为合成演示，不向设备发送指令。');
   }
   makeEpisode(index) { return { dataset: 'frontend_preview', episode_index: index, name: `preview_${String(index + 1).padStart(3, '0')}`, frames: 90, fps: 15, duration_seconds: 6, tasks: ['合成测试片段 · 检查三路视频同步与曲线'], grade: null, state: 'saved', demo_only: true, source: '界面预演' }; }
@@ -43,6 +45,20 @@ export class PreviewRuntime {
   }
   async command(scope, action, payload = {}) {
     const s = this.state;
+    if (scope === 'sonic_commissioning') {
+      if (!['inspect','approve'].includes(action)) throw new Error('现场确认操作无效');
+      if (action === 'approve') {
+        if (payload.confirmed !== true || SONIC_CONFIRMATIONS.some(([key]) => payload.confirmations?.[key] !== true)) throw new Error('请勾选现场确认后保存');
+        if (this.fault === 'robot-offline') throw new Error('机器人反馈已中断（界面预演）');
+        s.sonic.gate={ready:true,message:'现场确认已保存（界面预演）',expires_at_unix:Date.now()/1000+4*3600};
+      }
+      return {ok:true,source:'preview',gate:s.sonic.gate,message:action==='approve'?'界面预演：现场确认已保存':'界面预演：只读预检完成',inspection:{ready:this.fault!=='robot-offline',checks:[
+        {id:'sdk_feedback',label:'机器人 SDK 反馈正常',passed:this.fault!=='robot-offline'},
+        {id:'unique_lowstate_source',label:'机器人反馈来源唯一',passed:this.fault!=='robot-offline'},
+        {id:'foreign_lowcmd_publishers',label:'低层控制源空闲',passed:true},
+        {id:'motion_service_handover',label:'SONIC 控制权交接条件',passed:true,detail:'原运动服务已释放'},
+      ]}};
+    }
     if (scope === 'inference') {
       if (action === 'connect') { s.model.connected = true; s.model.state = 'ready'; s.model.adapter={validated:true,semantic:'named-joint-position',dimension:29,unit:'rad',frequency_hz:payload.frequency_hz||30}; }
       if (action === 'disconnect') { s.model.connected = false; s.model.state = 'disconnected'; }
@@ -72,7 +88,7 @@ export class PreviewRuntime {
     if (scope === 'services') {
       s.services[payload.service_id] = { state: action === 'start' ? 'running' : 'stopped' };
       if(payload.service_id==='controller'){
-        this.sonicStart=Date.now();s.sonic={phase:action==='start'?'running':'stopped',stop_confirmed:action==='stop',run_id:'preview-only',feedback:{}};
+        this.sonicStart=Date.now();s.sonic={...s.sonic,phase:action==='start'?'running':'stopped',stop_confirmed:action==='stop',run_id:'preview-only',feedback:{}};
         s.services.controller={state:action==='start'?'running':'stopped',owned:true,start_allowed:action==='stop',stop_allowed:action==='start',detail:'合成SONIC会话'};
       }
     }
