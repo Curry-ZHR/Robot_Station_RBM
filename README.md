@@ -1,5 +1,7 @@
 # Robot Station RBM
 
+**中文** · [English](README.en.md)
+
 面向 **Unitree G1 29 自由度机器人**的网页工作台，整合 SONIC / PICO 遥操作准备、设备状态、三路相机、数据采集、回放与格式转换。
 
 A browser-based workstation for Unitree G1: device monitoring, SONIC service management, teleoperation data collection and dataset tools.
