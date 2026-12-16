@@ -2,6 +2,18 @@
 
 **中文** · [English](README.en.md)
 
+## 在另一台开发机上使用
+
+**[从零安装开发版 →](docs/workstation.md)**　面向 Ubuntu 22.04 amd64。包含 SONIC、Docker、模型下载、TensorRT、XRoboToolkit、PICO、Unitree SDK、三路相机、ROS 2、采集、转换和 GR00T 的安装路径与验证步骤。
+
+| 入口 | 用途 |
+|---|---|
+| [正式源码工作台](docs/workstation.md) · 9999 | 使用自己的 GPU、相机和外部组件。无需原 4070 目录或桌面包 |
+| [桌面版](packaging/desktop/GUIDE.md) · 18081 | 双击安装，界面预演、资源检查和本地录像回放 |
+| [只预览网页](#快速预览无需机器人) · 18080 | 无需设备，适合 Mac、Windows 和 Linux |
+
+**首次接手请使用 main 分支。** v0.1.0 标签对应离线桌面版。外部资源按上游许可单独获取。新机器需单独验收，当前不开放 RTC 真机执行。
+
 面向 **Unitree G1 29 自由度机器人**的网页工作台，整合 SONIC / PICO 遥操作准备、设备状态、三路相机、数据采集、回放与格式转换。
 
 A browser-based workstation for Unitree G1: device monitoring, SONIC service management, teleoperation data collection and dataset tools.
@@ -106,73 +118,26 @@ G1 ── 有线 / Unitree DDS ┤── 状态与 BMS 订阅、受控动作下�
 
 ## Ubuntu 工作站部署
 
-### 运行条件
-
-完整链路当前面向 **Ubuntu 22.04 x86_64 / Python 3.10 / ROS 2 Humble**。已验证环境为 RTX 4070 工作站；其他系统与 GPU 尚未完成安装验收。只预览网页时，使用前面的轻量入口即可。
-
-按需要准备以下组件：
-
-| 组件 | 用途 |
-| --- | --- |
-| 已配置的 `sonic_deploy`、`.venv_teleop`、模型和构建产物 | SONIC 适配层及默认常驻服务的 Python 环境 |
-| Docker、NVIDIA 驱动及对应容器运行环境 | SONIC 容器 |
-| Unitree SDK / DDS 运行依赖 | G1 状态、电池与独立关节适配 |
-| XRoboToolkit PC Service、SDK、Unity 客户端、PICO | 人体追踪和 Unity 可视化 |
-| G1机载相机服务与ZMQ；可选ROS 2 Humble / `cv_bridge` | 三路图像接入或备用ROS桥接 |
-| `uv`、`ffmpeg` / `ffprobe`、`tmux` | 独立采集环境、视频处理与 SONIC 进程管理 |
-| systemd 用户服务及用户驻留 | 工作台开机自启动 |
-
-**本仓库不包含 SONIC 容器镜像、模型权重、完整 XR 安装包、运行虚拟环境或采集数据。** 目前不能在干净系统上仅克隆本仓库就完成全部硬件部署；依赖可迁移打包见 [分发计划](docs/distribution_plan.md)。
-
-推荐目录：
-
-```text
-workspace/
-├── robot_station/       # 本仓库，克隆目录可自行命名
-└── sonic_deploy/        # 单独准备的兼容 SONIC 部署
-    ├── .venv_teleop/
-    ├── gear_sonic/
-    ├── gear_sonic_deploy/
-    └── outputs/         # 采集源数据与转换输出
-```
-
-### 安装工作台辅助环境
-
-在本仓库根目录执行，按需选择。以下脚本不替代 SONIC / ROS / Unitree SDK 的安装：
+推荐从 [工作站部署指南](docs/workstation.md) 开始。完成源码适配和环境配置后运行以下只读检查，按需把 all 换成 web、sonic、data 或 rtc。
 
 ```bash
-export SONIC_REPO_ROOT=/absolute/path/to/sonic_deploy
-
-# 采集：要求兼容的 SONIC 源码、teleop 环境及 uv 已就绪
-bash scripts/install_collection.sh
-
-# 离线格式转换：独立 Python 环境
-bash scripts/install_conversion.sh
-
-# ROS 图像桥：要求系统 ROS 2 Humble、cv_bridge 等已安装
-bash scripts/install_ros2_camera.sh
-
-# XR 启停扩展：要求兼容的 SONIC 启动器和 XR 运行文件已安装
-bash scripts/install_xrobotoolkit_lifecycle.sh "$SONIC_REPO_ROOT"
-
-# SONIC 控制器输入代理扩展：为原 PICO Manager 添加本机回环绑定选项
-python3 integrations/sonic/install_controller_input.py "$SONIC_REPO_ROOT"
+python3 -B scripts/check_workstation.py --profile all
 ```
 
-XR 安装器会备份旧文件，并拒绝覆盖不兼容或无关改动，详见 [集成说明](integrations/sonic/README.md)。
+[安装选项](INSTALLATION_SOP.md) · [首次使用](FIRST_USE_SOP.md) · [依赖检查脚本](scripts/check_workstation.py) · [迁移与验收范围](docs/distribution_plan.md)
 
 ### 启动、停止与自启动
 
 在兼容环境中执行：
 
 ```bash
-export SONIC_REPO_ROOT=/absolute/path/to/sonic_deploy
+export SONIC_REPO_ROOT="$HOME/robot-dev/sonic_deploy"
 ./run.sh
 ./run.sh status
 ./run.sh logs
 ```
 
-默认服务监听 `0.0.0.0:9999`，本机访问 [http://127.0.0.1:9999/](http://127.0.0.1:9999/)，现有 G1 网段部署入口为 [http://192.168.123.100:9999/](http://192.168.123.100:9999/)。网页启动不自动取得机器人控制权或开始运动。
+新装服务默认监听 `127.0.0.1:9999`，本机访问 [http://127.0.0.1:9999/](http://127.0.0.1:9999/)，现有 G1 网段部署入口为 [http://192.168.123.100:9999/](http://192.168.123.100:9999/)。网页启动不自动取得机器人控制权或开始运动。
 
 首次运行自动安装、启用 `robot-station.service` 用户服务；启用用户驻留时可能需要本机 sudo 授权。它随开机运行，主管进程恢复网页及配置允许的只读接入。服务安装时会记录 SONIC 的绝对路径，迁移目录后须重新运行安装脚本。
 
@@ -195,7 +160,7 @@ export SONIC_REPO_ROOT=/absolute/path/to/sonic_deploy
 - 更换G1时通常只修改`g1_zmq_ros2.endpoint`和必要的`camera_keys`映射；网页、录制端和Domain 99保持不变。
 - 在网页“连接与诊断”配置网卡、topic、消息类型、QoS 与地址，模板见 [console-runtime.example.json](apps/console-runtime.example.json)。
 
-默认公开 Host 为 `192.168.123.100`。换用其他工作站 IP 时，需同步调整 `~/.config/systemd/user/robot-station.service` 中的 `ROBOT_STATION_PUBLIC_HOST`，执行 `systemctl --user daemon-reload` 后重启；重新运行安装器会恢复模板值。仅设置 `DATA_PLATFORM_HOST` 不会修改该 systemd 服务。
+新装默认仅限本机。可信局域网访问、网卡配置、systemd 路径和 SSH 隧道请参阅 [正式服务配置](docs/workstation.md#5-首次配置与正式网页)。既有服务继续使用原配置。
 
 ## 数据格式
 
@@ -236,12 +201,7 @@ run_legacy_ros.sh        保留的历史 ROS 平台启动器
 node --test apps/tests/console.test.mjs apps/tests/console-viewer-metrics.test.mjs
 ```
 
-后端完整测试需要上述采集、转换、ROS 与 SDK 测试依赖。准备好环境后运行：
-
-```bash
-cd apps
-PYTHONPATH="$PWD:$PWD/tests" .venv_collection/bin/python -m unittest discover -s tests -v
-```
+后端回归请按[工作站验收第 8 节](docs/workstation.md#8-逐项验收)分环境运行。控制台契约测试需要 jsonschema，相机测试使用 ROS 相机环境。
 
 早期控制器验收覆盖 126 项后端测试和 23 项前端测试。团队使用 Docker、C++ TensorRT、MuJoCo、合成输入和回环 DDS 验证了 6 种正常及异常停止场景。详见[控制器验收](docs/references/sonic-controller-20261020/README.md)和[服务生命周期验收](docs/references/service-lifecycle-20261020/README.md)。
 
@@ -251,7 +211,7 @@ PYTHONPATH="$PWD:$PWD/tests" .venv_collection/bin/python -m unittest discover -s
 
 | 文档 | 内容 |
 | --- | --- |
-| [安装 SOP（草案）](INSTALLATION_SOP.md) | 新手安装顺序、环境检查、现有源码预览与最终安装器待补项 |
+| [安装入口](INSTALLATION_SOP.md) | 开发机、桌面版、网页预览与远程访问 |
 | [首次使用 SOP（草案）](FIRST_USE_SOP.md) | 网页检查、MuJoCo、PICO、相机采集回放与真机验收入口 |
 | [运行与维护](docs/station_operations.md) | 常驻服务、日志、连接诊断、姿态库及操作流程 |
 | [后端接入](docs/data_collection_console.md) | API、ROS 图像桥、采集、回放、转换与测试 |
@@ -259,7 +219,7 @@ PYTHONPATH="$PWD:$PWD/tests" .venv_collection/bin/python -m unittest discover -s
 | [Unitree SDK 适配](docs/g1_sdk_adapter.md) | 29 关节映射、现场标定、授权和实机验收 |
 | [灵巧手适配](docs/hand_adapters.md) | Dex1当前状态检测及其他手型后续接入的三层要求 |
 | [计算与执行分工](handoff_distribution.md) | HPC / 4090 / 4070 / G1 的当前职责与目标架构 |
-| [安装包分发计划](docs/distribution_plan.md) | `.deb`、资源分发与干净环境验收要求 |
+| [交付范围](docs/distribution_plan.md) | 仓库交接、选配组件和新机器验收 |
 | [开发交接](HANDOFF.md) | 最新进展、历史决策与待办，按最上方最新阶段阅读 |
 
 ## 反馈与第三方资源

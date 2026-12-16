@@ -2,11 +2,15 @@
 
 [中文](README.md) · **English**
 
+**[Set up a new Ubuntu workstation from main](docs/workstation.md)** · [Installation options](INSTALLATION_SOP.md)
+
+Use the main branch for the development console on port 9999. Desktop v0.1.0 is optional and provides offline rehearsal and local video playback on port 18081. Third-party runtimes and model weights are obtained separately from upstream sources.
+
 A browser-based workstation for the **29-degree-of-freedom Unitree G1**. It brings together SONIC and PICO teleoperation setup, device monitoring, three camera streams, data collection, playback, and format conversion.
 
 [Quick preview](#quick-preview-without-a-robot) · [Full deployment](#ubuntu-workstation-deployment) · [Feature status](#features-and-current-status) · [API and development](#api-and-development) · [Documentation](#documentation)
 
-> This is a development release. The web console and offline data pipeline have been verified. Physical robot motion, head camera wiring, and PICO tracking still require on-site acceptance testing. Trained-model validation, server-side state-machine execution and the full SONIC/XR bundle are pending. Updated December 16, 2026.
+> This is a development release. The web console and offline data pipeline have been verified. Physical robot motion, head camera wiring, and PICO tracking still require on-site acceptance testing. Trained-model validation and server-side state-machine execution are pending. Install SONIC and XR separately using the linked guide. Updated December 16, 2026.
 
 ![Robot management and service controls](docs/references/service-lifecycle-20261020/services-restarted.png)
 
@@ -68,69 +72,20 @@ The verified deployment runs SONIC on the workstation and uses Unitree DDS to co
 
 ### Requirements
 
-The full deployment targets **Ubuntu 22.04 x86_64, Python 3.10, and ROS 2 Humble**. It has been verified on an RTX 4070 workstation. Other operating systems and GPUs still require installation acceptance testing. For a browser-only preview, use the quick preview above.
-
-| Component | Purpose |
-| --- | --- |
-| Configured `sonic_deploy`, `.venv_teleop`, models, and build artifacts | SONIC integration and the Python environment for the default persistent service |
-| Docker, NVIDIA drivers, and the corresponding container runtime | Runs the SONIC container |
-| Unitree SDK and DDS runtime dependencies | G1 state, battery, and direct joint integration |
-| XRoboToolkit PC Service, SDK, Unity client, and PICO | Body tracking and Unity visualization |
-| G1 onboard camera service and ZMQ, with optional ROS 2 Humble and `cv_bridge` | Connects the three cameras or provides a fallback ROS bridge |
-| `uv`, `ffmpeg` and `ffprobe`, and `tmux` | Separate collection environment, video processing, and SONIC process management |
-| systemd user service and user lingering | Starts the workstation console at boot |
-
-**A clean workstation needs a separately provisioned SONIC container image, model weights, full XR installers, and runtime virtual environments for a full hardware deployment.** The data tools use recordings you provide or collect. See the packaging work planned for clean installations. [Distribution plan](docs/distribution_plan.md)
-
-Recommended workspace layout
-
-```text
-workspace/
-├── robot_station/       # This repository. The checkout directory name is flexible.
-└── sonic_deploy/        # A separately prepared, compatible SONIC deployment
-    ├── .venv_teleop/
-    ├── gear_sonic/
-    ├── gear_sonic_deploy/
-    └── outputs/         # Source recordings and converted datasets
-```
-
-### Install Workstation Support Components
-
-Run the scripts you need from the repository root. Install SONIC, ROS, and the Unitree SDK separately.
-
-```bash
-export SONIC_REPO_ROOT=/absolute/path/to/sonic_deploy
-
-# Collection requires compatible SONIC source, the teleop environment, and uv.
-bash scripts/install_collection.sh
-
-# Offline conversion uses a separate Python environment.
-bash scripts/install_conversion.sh
-
-# The ROS image bridge requires system ROS 2 Humble, cv_bridge, and related packages.
-bash scripts/install_ros2_camera.sh
-
-# The XR lifecycle extension requires a compatible SONIC launcher and XR runtime.
-bash scripts/install_xrobotoolkit_lifecycle.sh "$SONIC_REPO_ROOT"
-
-# Add a loopback binding option to the SONIC PICO Manager through the input proxy.
-python3 integrations/sonic/install_controller_input.py "$SONIC_REPO_ROOT"
-```
-
-The XR installer backs up existing files and refuses to overwrite files with incompatible or unrelated changes. [Integration notes](integrations/sonic/README.md)
+Use [the step-by-step setup guide](docs/workstation.md) for Ubuntu 22.04 amd64. It lists pinned SONIC, XR SDK and GR00T sources, model downloads, environment setup, camera input, ROS 2, data tooling and checks. First run `python3 -B scripts/prepare_sonic.py "$SONIC_REPO_ROOT"` on the pinned SONIC checkout. After setup run `python3 -B scripts/check_workstation.py --profile all` or select web, sonic, data or rtc. Hardware must be validated separately.
 
 ### Start, Stop, and Enable Autostart
 
 Run these commands in a compatible environment.
 
 ```bash
-export SONIC_REPO_ROOT=/absolute/path/to/sonic_deploy
+export SONIC_REPO_ROOT="$HOME/robot-dev/sonic_deploy"
 ./run.sh
 ./run.sh status
 ./run.sh logs
 ```
 
-The service listens on `0.0.0.0:9999` by default. Robot control and motion require separate actions after the console starts. [Local console](http://127.0.0.1:9999/) · [Console on the existing G1 subnet](http://192.168.123.100:9999/)
+New installations bind to `127.0.0.1:9999` by default. Robot control and motion require separate actions after the console starts. [Local console](http://127.0.0.1:9999/) · [Console on the existing G1 subnet](http://192.168.123.100:9999/)
 
 The first run installs and enables the `robot-station.service` user service. Enabling user lingering may require local sudo authorization. At boot, the supervisor restores the console and the read-only connections allowed by the configuration. The service records the absolute path to SONIC when installed. Run the installer again after moving the deployment.
 
@@ -153,7 +108,7 @@ Remote operations on the LAN require an operation key generated by the workstati
 - When replacing a G1, normally only `g1_zmq_ros2.endpoint` and the relevant `camera_keys` mappings need to change. The web console, recorder, and Domain 99 use the same configuration as before.
 - Use **Connections and Diagnostics** in the console to configure interfaces, topics, message types, QoS, and addresses. [Example runtime configuration](apps/console-runtime.example.json)
 
-The default public host is `192.168.123.100`. When changing the workstation IP, update `ROBOT_STATION_PUBLIC_HOST` in `~/.config/systemd/user/robot-station.service`, run `systemctl --user daemon-reload`, and restart. Rerunning the installer restores the template value. The systemd service uses `ROBOT_STATION_PUBLIC_HOST` for this setting independently of `DATA_PLATFORM_HOST`.
+For a trusted LAN set ROBOT_STATION_PUBLIC_HOST to the workstation private IPv4 address before service installation. Review the rendered unit with `bash scripts/install_station_service.sh --print`. Replacing an existing custom unit requires explicit --replace. See [network setup](docs/workstation.md).
 
 ## Data Formats
 
@@ -200,20 +155,15 @@ Run the frontend tests with Node.js 22.7 or later.
 node --test apps/tests/console.test.mjs apps/tests/console-viewer-metrics.test.mjs
 ```
 
-The full backend suite requires the collection, conversion, ROS, and SDK test dependencies described above. Run the suite after preparing that environment.
+Follow [section 8 of the workstation guide](docs/workstation.md#8-逐项验收) for the offline deployment checks. Console contract tests require jsonschema. Camera tests use the separate ROS camera environment.
 
-```bash
-cd apps
-PYTHONPATH="$PWD:$PWD/tests" .venv_collection/bin/python -m unittest discover -s tests -v
-```
-
-The documented release passed **126 backend tests and 23 frontend tests**, including three frontend tests for FPS and pose update rate measurement. The SONIC controller completed six normal and abnormal shutdown scenarios using Docker, C++ TensorRT, and MuJoCo with synthetic inputs and loopback DDS. Verification also covered HTTP start, waiting for PICO, stop, and OpenAPI responses. See section 0T of the developer handoff for the detailed record. These checks used no physical robot motion. Calibrate the physical devices separately. [Controller acceptance](docs/references/sonic-controller-20261020/README.md) · [Developer handoff](HANDOFF.md) · [Service lifecycle acceptance](docs/references/service-lifecycle-20261020/README.md)
+An earlier controller validation passed **126 backend tests and 23 frontend tests**, including three frontend tests for FPS and pose update rate measurement. The SONIC controller completed six normal and abnormal shutdown scenarios using Docker, C++ TensorRT, and MuJoCo with synthetic inputs and loopback DDS. Verification also covered HTTP start, waiting for PICO, stop, and OpenAPI responses. See section 0T of the developer handoff for the detailed record. These checks used no physical robot motion. Calibrate the physical devices separately. [Controller acceptance](docs/references/sonic-controller-20261020/README.md) · [Developer handoff](HANDOFF.md) · [Service lifecycle acceptance](docs/references/service-lifecycle-20261020/README.md)
 
 ## Documentation
 
 | Document | Coverage |
 | --- | --- |
-| [Installation SOP (draft)](INSTALLATION_SOP.md) | First-time setup order, environment checks, preview from source, and work pending for the final installer |
+| [Installation options](INSTALLATION_SOP.md) | Source deployment, offline desktop, browser preview, and remote access |
 | [First-use SOP (draft)](FIRST_USE_SOP.md) | Web console checks, MuJoCo, PICO, camera recording and playback, and on-site acceptance |
 | [Operations and maintenance](docs/station_operations.md) | Persistent service, logs, connection diagnostics, pose library, and operating procedures |
 | [Backend integration](docs/data_collection_console.md) | API, ROS image bridge, collection, playback, conversion, and tests |

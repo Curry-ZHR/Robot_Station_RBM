@@ -1,4 +1,8 @@
-# XRoboToolkit lifecycle integration
+# SONIC workstation integration
+
+For a fresh machine use [the pinned installation guide](../../docs/workstation.md) and `python3 -B scripts/prepare_sonic.py "$SONIC_REPO_ROOT"` from the repository root. It installs both launchers and both XR helpers and patches the Manager, simulator and TensorRT finder. Re-run with --check to verify. The individual extension installers below are for existing deployments.
+
+## XRoboToolkit lifecycle integration
 
 `xrobotoolkit_runtime.py` is the reviewed project-local launcher used by SONIC's PC Service and PICO managers. This copy is shipped with Robot Station so service-stop functionality can be reproduced from the repository.
 

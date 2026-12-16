@@ -13,7 +13,7 @@ case "${1:-start}" in
     systemctl --user "${1:-start}" "$SERVICE"
     for _ in {1..100}; do
       if curl --noproxy '*' -fsS --max-time 1 http://127.0.0.1:9999/healthz >/dev/null 2>&1; then
-        echo 'G1 工作台已启动：http://192.168.123.100:9999/'; exit 0
+        echo 'G1 工作台已启动：http://127.0.0.1:9999/'; exit 0
       fi
       if systemctl --user is-failed --quiet "$SERVICE"; then break; fi
       sleep .2

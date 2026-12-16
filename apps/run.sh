@@ -12,6 +12,6 @@ fi
 export PYTHONUNBUFFERED=1
 
 exec "$PYTHON" "$APP_ROOT/server.py" \
-  --host "${DATA_PLATFORM_HOST:-192.168.123.100}" \
+  --host "${DATA_PLATFORM_HOST:-127.0.0.1}" \
   --port "${DATA_PLATFORM_PORT:-9999}" \
   --sonic-root "$SONIC_ROOT"

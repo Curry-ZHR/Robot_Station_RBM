@@ -16,6 +16,15 @@ station,sonic=map(lambda p:Path(p).resolve(),sys.argv[1:])
 source=station/'integrations/sonic/xrobotoolkit_runtime.py'
 target=sonic/'gear_sonic/utils/teleop/xrobotoolkit_runtime.py'
 data=source.read_bytes()
+if not target.exists() and (sonic/'gear_sonic/utils/teleop').is_dir():
+    manager=sonic/'gear_sonic/scripts/pico_manager_thread_server.py'
+    if hashlib.sha256(manager.read_bytes()).hexdigest() not in (
+        '728557bea52ee8dddea0d8cc6f54d8a74779d071bd6bd193de194080b90e897c',
+        '0875560325f78c08eece751f6c5baf0a974c8e51e5c308d0d557adae591cdbc6'):
+        raise SystemExit('Unknown PICO Manager. See docs/workstation.md.')
+    with target.open('xb') as handle: handle.write(data)
+    print('Installed XR helper for official SONIC. Finish with scripts/prepare_sonic.py.')
+    raise SystemExit(0)
 original=target.read_bytes()
 if original==data:
     print('XRoboToolkit lifecycle helper already installed.')

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 from datetime import datetime, timezone
 
+OFFICIAL = '728557bea52ee8dddea0d8cc6f54d8a74779d071bd6bd193de194080b90e897c'
 BASELINE = '4ea92b19a42604a2d487a7cc78ea7cca1bd4be93359217832889c290fbb08925'
 PATCHED = '98591749fa2f0ba43f860f9c6eee81971ca8e1d5eb5349efd7067d7bd0694ebc'
 MARKER = '# Robot Station: optional private manager uplink.'
@@ -18,6 +19,14 @@ PREVIOUS_RELAY = '39a120fbed1eeaf75fe218bb7eebf8940b81afc5f7f3dd71f6458be7095b02
 TRACKED = '0875560325f78c08eece751f6c5baf0a974c8e51e5c308d0d557adae591cdbc6'
 
 
+def project_runtime(source):
+    return source.replace('import subprocess\n', '').replace(
+            'from gear_sonic.utils.teleop import input_readers\n',
+            'from gear_sonic.utils.teleop import input_readers\n'
+            'from gear_sonic.utils.teleop.xrobotoolkit_runtime import ensure_service\n'
+        ).replace('subprocess.Popen(["bash", "/opt/apps/roboticsservice/runService.sh"])', 'ensure_service()')
+
+
 def install(root):
     root = Path(root).resolve()
     path = root / 'gear_sonic/scripts/pico_manager_thread_server.py'
@@ -28,6 +37,9 @@ def install(root):
     if checksum == TRACKED and helper.is_file() and helper.read_bytes() == helper_source:
         compile(source, str(path), 'exec')
         return 'already installed'
+    if checksum == OFFICIAL:
+        source = project_runtime(source)
+        checksum = hashlib.sha256(source.encode()).hexdigest()
     if checksum not in (BASELINE, PATCHED, PREVIOUS_TRACKED, PREVIOUS_THREADED, PREVIOUS_READY, PREVIOUS_RELAY, TRACKED):
         raise RuntimeError('PICO manager differs from reviewed baseline; inspect before applying integration')
     if checksum != TRACKED:
@@ -39,6 +51,8 @@ def install(root):
             source = relay_patch(source)
         else:
             source = tracking_patch(source)
+    if hashlib.sha256(source.encode()).hexdigest() != TRACKED:
+        raise RuntimeError('Unexpected patched PICO manager digest; no changes made')
     compile(source, str(path), 'exec')
     compile(helper_source, str(helper), 'exec')
     backup = root / '.local-backups' / ('station-manager-tracking-' + datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S'))
