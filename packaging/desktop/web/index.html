@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot Station · 离线工作台</title>
+<link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/desktop.css">
+<script src="/desktop.js" defer></script>
+</head>
+<body>
+<header><img src="/icon.svg" width="35" height="35" alt="">Robot Station <span id="version">Desktop</span><small>仅限本机 · 无设备控制</small></header>
+<main>
+<section class="hero">
+<div><div class="eyebrow">UNITREE G1 &nbsp; / &nbsp; DESKTOP</div>
+<h1>从一次预演开始</h1>
+<p>查看 G1 的 29 个关节，试用三路相机、采集和推理界面。预演使用合成数据，不启动机器人、模型或物理仿真。</p>
+<a class="primary" href="/index.html?preview=1#startup">打开工作台预演 &nbsp; →</a>
+<a class="plain" href="#replay">回放自己的录像 ↓</a></div>
+<aside><h2>本机自检</h2><dl id="checks" aria-live="polite">读取中…</dl></aside>
+</section>
+<section id="replay">
+<div class="line"><div><h2>本地录像回放</h2><p>选择 SONIC / LeRobot v2.1 数据集文件夹，或选择 1–3 个 MP4。视频只在浏览器内读取。</p></div>
+<div class="actions"><button id="folder">选择文件夹</button><button id="files">选择视频</button></div></div>
+<input type="file" id="dir" webkitdirectory multiple hidden><input id="mp4" type="file" accept="video/mp4" multiple hidden>
+<select id="episode" aria-label="选择片段" hidden></select>
+<div id="views"></div>
+<div id="controls" hidden><button id="play">播放</button><input id="seek" aria-label="回放进度" type="range" min="0" max="1" step=".01" value="0"><output id="clock">0.00 s</output></div>
+<p id="message" role="status">支持按 episode 编号匹配头部、左腕和右腕视角。多路视频按相对时间同步。</p>
+</section>
+<footer>需要 SONIC、XRoboToolkit 或 GR00T？请参阅 <a href="https://github.com/Curry-ZHR/Robot_Station_RBM#ubuntu-工作站部署" target="_blank" rel="noopener noreferrer">开发环境部署说明 ↗</a>。这些组件未随桌面初版安装。</footer>
+</main></body></html>

@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+unit=robot-station-desktop.service
+if [ "$1" = configure ]; then
+    deb-systemd-helper unmask "$unit" >/dev/null
+    if deb-systemd-helper --quiet was-enabled "$unit"; then
+        deb-systemd-helper enable "$unit" >/dev/null
+    else
+        deb-systemd-helper update-state "$unit" >/dev/null
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        action=start
+        if [ -n "${2:-}" ]; then action=restart; fi
+        deb-systemd-invoke "$action" "$unit"
+    fi
+    echo 'Robot Station Desktop: http://127.0.0.1:18081/  (offline only)'
+fi

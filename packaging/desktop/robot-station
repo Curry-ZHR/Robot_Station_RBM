@@ -1,0 +1,35 @@
+#!/usr/bin/python3 -I
+"""Open only our local service. Never open an arbitrary listener after a port conflict."""
+import json
+import subprocess
+import sys
+import time
+from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+url = "http://127.0.0.1:18081/"
+client = build_opener(ProxyHandler({}), NoRedirect())
+if sys.argv[1:] not in ([], ["status"]):
+    sys.exit("Usage: robot-station [status]")
+for attempt in range(12):
+    try:
+        with client.open(url + "healthz", timeout=1) as response:
+            data = json.loads(response.read(4096))
+        if isinstance(data, dict) and data.get("service") == "robot-station-desktop" and data.get("control") is False:
+            print("Robot Station Desktop", data["version"], url)
+            sys.exit(0 if sys.argv[1:] else subprocess.call(["xdg-open", url]))
+        break
+    except (OSError, ValueError, KeyError):
+        time.sleep(.25)
+message = "Robot Station 未就绪。请检查 18081 端口和 systemctl status robot-station-desktop"
+if not sys.argv[1:]:
+    try:
+        subprocess.run(["notify-send", "Robot Station", message], check=False)
+    except OSError:
+        pass
+sys.exit(message)

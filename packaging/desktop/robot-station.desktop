@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Robot Station
+Name[zh_CN]=Robot Station 机器人工作台
+Comment=Open the offline G1 console and local video player
+Comment[zh_CN]=打开离线 G1 工作台和本地视频回放
+Exec=robot-station
+Icon=robot-station
+Categories=Science;
+Terminal=false
+StartupNotify=false
