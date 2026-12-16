@@ -8,7 +8,13 @@ A browser-based workstation for Unitree G1: device monitoring, SONIC service man
 
 [快速预览](#快速预览无需机器人) · [完整部署](#ubuntu-工作站部署) · [开发版更新](#开发版更新) · [功能状态](#功能与当前状态) · [接口与开发](#接口与开发) · [操作文档](#文档导航)
 
-> **Console API 1.11.0 · 2026-12-16**　公开源码已包含本地与远程 GR00T 推理客户端、RTC 策略服务和隔离仿真。运行需要另行部署 SONIC、Isaac-GR00T 和对应依赖。训练权重与 .deb 安装包未随源码发布。
+> **Console API 1.11.0 · 2026-12-16**　公开源码已包含本地与远程 GR00T 推理客户端、RTC 策略服务和隔离仿真。运行需要另行部署 SONIC、Isaac-GR00T 和对应依赖。训练权重需另行准备。
+
+## Ubuntu 桌面初版 v0.1.0
+
+[下载 .deb（amd64）](https://github.com/Curry-ZHR/Robot_Station_RBM/releases/download/v0.1.0/robot-station_0.1.0_amd64.deb) · [安装与首次使用](packaging/desktop/GUIDE.md) · [Release 与校验文件](https://github.com/Curry-ZHR/Robot_Station_RBM/releases/tag/v0.1.0)
+
+双击安装，确认系统提示后从应用菜单打开 **Robot Station**，或访问 [本机首页](http://127.0.0.1:18081/)。提供本机自检、11 页合成预演和本地 MP4 / LeRobot v2.1 多视角视频回放。仅绑定本机，未启用设备控制、实际采集或模型推理。SONIC、XR 和权重不随包安装。下文开发版部署使用独立的 9999 服务。
 
 ![整机管理与服务启停](docs/references/service-lifecycle-20261020/services-restarted.png)
 
@@ -81,7 +87,7 @@ GR00T 策略接口 → RTC 动作块 → SONIC ONNX 解码 → 固定基座 MuJo
 | 数据转换 | SONIC 原生 LeRobot v2.1 → HDF5，或校验后另存 LeRobot v2.1 | 已完成离线测试；不自动转换为 LeRobot v3 或 ACT 专用格式 |
 | 推理页面 | [本地与远程 GR00T 配置](docs/rtc.md)、任务指令、合成与录制输入、SONIC ONNX 解码和 MuJoCo 反馈 | 受控协议服务跨机跑通，存在超时。训练权重待验，未开放真机推理 |
 | 状态机 | 节点/连线编辑、校验、JSON 导入导出、本地预演 | 后台节点执行尚未实现 |
-| 常驻运行 | `run.sh` / `stop.sh`、systemd 用户服务、日志与进程恢复 | 已部署 4070；可迁移 `.deb` 包待制作与验收 |
+| 常驻运行 | `run.sh` / `stop.sh`、systemd 用户服务、日志与进程恢复 | 已部署 4070；桌面初版独立服务可用，整套硬件部署待验收 |
 
 网页左下角绿色 **Connecting** 表示浏览器已连通工作站后端。G1、电量、相机、PICO 和控制器各有独立状态，不能用这一标识判断真机已就绪。缺少真实反馈时，正式页面显示未知或离线。
 

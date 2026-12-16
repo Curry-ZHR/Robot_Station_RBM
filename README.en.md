@@ -6,9 +6,15 @@ A browser-based workstation for the **29-degree-of-freedom Unitree G1**. It brin
 
 [Quick preview](#quick-preview-without-a-robot) · [Full deployment](#ubuntu-workstation-deployment) · [Feature status](#features-and-current-status) · [API and development](#api-and-development) · [Documentation](#documentation)
 
-> This is a development release. The web console and offline data pipeline have been verified. Physical robot motion, head camera wiring, and PICO tracking still require on-site acceptance testing. Trained-model validation, server-side state-machine execution, and the `.deb` installer are pending. Updated December 16, 2026.
+> This is a development release. The web console and offline data pipeline have been verified. Physical robot motion, head camera wiring, and PICO tracking still require on-site acceptance testing. Trained-model validation, server-side state-machine execution and the full SONIC/XR bundle are pending. Updated December 16, 2026.
 
 ![Robot management and service controls](docs/references/service-lifecycle-20261020/services-restarted.png)
+
+## Ubuntu Desktop v0.1.0
+
+[Download amd64 .deb](https://github.com/Curry-ZHR/Robot_Station_RBM/releases/download/v0.1.0/robot-station_0.1.0_amd64.deb) · [Release and checksum](https://github.com/Curry-ZHR/Robot_Station_RBM/releases/tag/v0.1.0)
+
+Double-click the package, confirm installation, then open Robot Station from the app menu or visit [localhost](http://127.0.0.1:18081/). Includes local system checks, synthetic UI rehearsal and browser-only playback of local MP4 / LeRobot v2.1 videos. The desktop service does not enable hardware, recording or inference. SONIC, XR and model assets are separate. The development service below uses port 9999.
 
 ## Quick Preview Without a Robot
 
@@ -41,7 +47,7 @@ You can also extract the ZIP and run the same Python command from the project ro
 | Data conversion | Export from native SONIC LeRobot v2.1 to HDF5, or save a validated LeRobot v2.1 copy | Offline tests are complete. Automatic conversion to LeRobot v3 or an ACT-specific format is outside the current scope. |
 | Inference page | Local or authorized remote GR00T RTC endpoint, synthetic or recorded observations, SONIC decoding and fixed-base MuJoCo feedback | A controlled test peer completed one of the last three cross-host runs. Two runs stopped at the 160 ms deadline. Trained weights and physical execution remain unverified. |
 | State machine | Node and edge editing, validation, JSON import and export, and a local dry run | Server-side node execution is pending. |
-| Persistent operation | `run.sh` and `stop.sh`, a systemd user service, logging, and process recovery | Deployed on the RTX 4070 workstation. A portable `.deb` package still needs to be built and tested. |
+| Persistent operation | `run.sh` and `stop.sh`, a systemd user service, logging, and process recovery | Deployed on the RTX 4070 workstation. Desktop is a separate offline package. Full hardware deployment is pending. |
 
 The green **Connecting** indicator in the lower-left corner confirms that the browser can reach the workstation backend. G1 connectivity, battery, cameras, PICO, and the controller each have their own status. When live feedback is unavailable, the production console reports the relevant device as unknown or offline.
 
