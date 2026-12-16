@@ -1,3 +1,4 @@
+import {rtcPayload, rtcResult} from './rtc-form.js';
 import { VIEWS, CAMERAS, HAND_DEFS, SERVICE_DEFS, STAGES, esc, clone, finite, clock, duration, degree, uid, fresh, batteryReading, namedJointValues, jointLabel, safeMediaURL, emptySnapshot } from './console-core.js';
 import { StationTools, toolsView, posesPanel, realCommissioningPanel } from './console-tools.js';
 import { ConsoleAPI } from './console-api.js';
@@ -11,7 +12,7 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const icon = name => `<i data-lucide="${name}" aria-hidden="true"></i>`;
 const badge = (text, tone = '') => `<span class="badge ${tone}">${esc(text)}</span>`;
 const ownerLabel = owner => ({manual:'手动调试', sonic:'SONIC 控制器', pico:'PICO 遥操作', 'task-model':'任务模型', workflow:'状态机'})[owner] || '未接管';
-const statusLabel = state => ({running:'运行中',ready:'就绪',stopped:'已停止',offline:'离线',streaming:'视频就绪',disconnected:'未连接',idle:'待启动',pending:'排队中',waiting:'等待设备',preparing:'准备中',saving:'保存中',ended:'已结束',failed:'失败',succeeded:'已完成',passed:'通过',blocked:'待处理',cancelled:'已取消',starting:'启动中',initializing:'初始化中',waiting_input:'等待 PICO',stopping:'停止中',fault:'异常',blocked:'条件未通过'})[state] || '未知';
+const statusLabel = state => ({connecting:'加载中',completed:'已完成',running:'运行中',ready:'就绪',stopped:'已停止',offline:'离线',streaming:'视频就绪',disconnected:'未连接',idle:'待启动',pending:'排队中',waiting:'等待设备',preparing:'准备中',saving:'保存中',ended:'已结束',failed:'失败',succeeded:'已完成',passed:'通过',blocked:'待处理',cancelled:'已取消',starting:'启动中',initializing:'初始化中',waiting_input:'等待 PICO',stopping:'停止中',fault:'异常',blocked:'条件未通过'})[state] || '未知';
 const readStore = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
 const saveStore = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { toast('浏览器未允许保存本地草稿', 'danger'); } };
 let profile;
@@ -75,7 +76,64 @@ function render(){
  if(app.view==='workflow')setupWorkflow();
  if(app.view==='conversion'){app.conversionState??={};conversionPage=new DataConversionPage($('#main'),api,app.preview,app.conversionState);}
 }
-function inferenceView(){return `<div class="inference-layout"><div class="stack"><section class="card">${cardHead('现场观测','scan-eye',badge('3 路相机','blue'))}<div class="card-body">${camerasHTML()}<div class="pipeline"><span class="pipeline-box">三路图像 + 机器人状态</span>${icon('arrow-right')}<span class="pipeline-box">任务模型</span>${icon('arrow-right')}<span class="pipeline-box">动作适配</span>${icon('arrow-right')}<span class="pipeline-box">SONIC → G1</span></div></div></section><section class="card">${cardHead('任务模型','sparkles',`<span data-model-badge>${badge('未连接')}</span>`)}<div class="card-body"><div class="section-label"><span>01</span> 模型连接</div><div class="fields">${field('模型服务地址','endpoint','url','placeholder="http://工作站地址:端口" autocomplete="off"')}${field('模型 / 检查点标识','model','text','placeholder="由后端配置的模型标识"')}<label class="field">动作协议<select data-config="protocol"><option value="named-joint-rad-v1">具名关节 · rad</option><option value="body-command-v1">SONIC 身体指令</option><option value="custom-adapter-v1">自定义动作适配器</option></select></label>${field('期望执行频率（Hz）','hz','number','min="1" max="200" step="1"')}</div><div class="row between section-gap"><span class="help" style="margin:0">协议、维度和单位由执行端握手校验</span><div class="row">${commandButton('inference','disconnect','断开','sm')}${commandButton('inference','connect',icon('plug')+'连接模型','soft sm')}</div></div><div class="divider"></div><div class="section-label"><span>02</span> 任务指令</div><label class="field"><span class="sr-label">描述机器人需要完成的任务</span><textarea class="model-prompt" data-config="prompt" placeholder="例如：将桌面上的物体放入右侧收纳盒">${esc(app.config.prompt)}</textarea></label><div class="row between section-gap"><label class="check-label"><input type="checkbox" data-config="record" ${app.config.record?'checked':''}> 同时记录推理过程</label><span class="tiny muted">记录能力由后端提供</span></div></div></section><section class="card">${cardHead('动作接口约定','git-compare-arrows',badge('适配器校验','blue'))}<div class="card-body"><div class="contract-line"><span>输入</span><b>camera × 3 + named state + task</b></div><div class="contract-line"><span>输出</span><b>具名关节 / 身体指令 → 适配器</b></div><div class="contract-line"><span>全身执行</span><b>SONIC 策略 → G1 · 29 DOF</b></div><div class="contract-line"><span>握手结果</span><b data-text="adapter-status">待校验</b></div><div class="contract-line"><span>输出维度 / 单位 / 频率</span><b data-text="adapter-schema">-- / -- / --</b></div><p class="help">执行端需核对动作语义、关节名称、单位、频率与限幅，并确认控制权后开放运行。</p></div></section></div><div class="stack"><section class="card">${cardHead('任务执行','play',`<span data-inference-badge>${badge('待准备')}</span>`)}<div class="card-body"><div class="execution-block"><div class="row between"><span class="tiny muted">TASK MODEL</span><span class="dot" data-model-dot></span></div><div class="big" data-text="model-state">未连接 <small>任务模型</small></div><p class="help" data-text="model-detail">连接模型并取得任务控制权后开始</p></div><div class="metric-grid"><div class="metric"><b data-text="steps">0</b><small>执行步数</small></div><div class="metric"><b data-text="latency">--</b><small>延迟 / ms</small></div><div class="metric"><b data-text="frequency">--</b><small>反馈 / Hz</small></div></div><div class="row">${commandButton('inference','start',icon('play')+'开始推理','primary full')}${commandButton('inference','stop',icon('square')+'停止','full')}</div><p class="help" data-infer-reason>等待执行端就绪</p></div></section><section class="card">${cardHead('SONIC 全身执行','cpu',badge('LOWER LAYER','purple'))}<div class="card-body"><div class="kv"><span>控制器</span><strong data-text="controller">未接入</strong></div><div class="kv"><span>机器人反馈</span><strong data-text="feedback">未连接</strong></div><div class="kv"><span>身体关节</span><strong data-text="joint-count">-- / 29</strong></div><div class="kv"><span>控制源</span><strong data-text="owner">未接管</strong></div><div class="kv"><span>执行模式</span><strong data-text="robot-mode">OFF</strong></div><div class="divider"></div>${commandButton('robot','claim',icon('shield-check')+'申请任务模型控制权','soft full',{owner:'task-model'})}<div class="row between" style="margin-top:10px"><a href="#startup" class="tiny">前往自检与启动 →</a><a href="#body" class="tiny">查看全身关节 →</a></div></div></section><section class="card">${cardHead('最近事件','activity',`<button class="btn text sm" data-action="events">全部事件</button>`)}<div class="card-body" data-events-mini>${empty('等待执行端事件','activity')}</div></section></div></div>`;}
+function rtcView(){
+ const schema = app.config.rtcProvider || 'mock';
+ app.config.rtcProvider=schema; app.config.rtcLocation ||= "local";
+ if(app.mode==='real')return `<div class="notice warning">任务模型目前仅支持隔离仿真。请切换至仿真模式。真机动作下发未开放。</div><section class="card section-gap">${cardHead('现场观测','scan-eye')}<div class="card-body">${camerasHTML()}</div></section>`;
+ return `<div class="inference-layout"><div class="stack">
+ <section class="card">${cardHead('RTC 推理配置','sparkles',badge('固定基座仿真','blue'))}
+ <div class="card-body">
+ <div class="fields"><label class="field">任务模型<select data-config="rtcProvider"><option value="mock">模拟策略 · 无权重</option><option value="groot">GR00T N1.7 · RTC</option></select></label>
+ <label class="field">推理位置<select data-config="rtcLocation"><option value="local">本地 · 4070</option><option value="remote">远程推理机</option></select></label></div>
+ <div class="fields section-gap">
+ ${field('推理机 IP / 主机名','rtcHost','text','maxlength="253" autocomplete="off"')}
+ ${field('推理端口','rtcPort','text','maxlength="5" inputmode="numeric" autocomplete="off"')}</div>
+ <p class="help" data-text="rtc-auth"></p>
+ <div class="fields section-gap">
+ ${field('录制数据集（留空使用合成输入）','rtcDataset','text','placeholder="数据集目录名" maxlength="96"')}
+ ${field('片段编号','rtcEpisode','number','min="0" step="1" placeholder="0"')}</div>
+ <label class="field section-gap">任务指令<textarea class="model-prompt" data-config="prompt" maxlength="512" placeholder="例如：将物体放入收纳盒">${esc(app.config.prompt)}</textarea></label>
+ <p class="help" data-text="rtc-source"></p>
+ <div class="row wrap">${commandButton('inference','connect','检查连接','soft')}${commandButton('inference','start',icon('play')+'运行 12 个动作块','primary')}${commandButton('inference','stop','停止')}</div>
+ <p class="help" data-rtc-reason></p></div></section>
+ <section class="card">${cardHead('动作块衔接','activity',badge('50 Hz 目标'))}
+ <div class="card-body"><div class="pipeline"><span class="pipeline-box">40 帧预测</span>${icon('arrow-right')}<span class="pipeline-box">20 帧重叠</span>${icon('arrow-right')}<span class="pipeline-box">冻结前 8 帧</span></div>
+ <p class="help">每 400 ms 请求下一块动作。前 160 ms 继续执行上一块，响应过期时停止。蓝色为各块请求耗时，虚线为 160 ms 窗口。</p>
+ <svg viewBox="0 0 480 104" style="width:100%;display:block" role="img" aria-label="动作块请求耗时"><line x1="0" x2="480" y1="12" y2="12" stroke="#dc8056" stroke-dasharray="5 4"/><g data-rtc-bars></g></svg>
+ <div class="row between tiny muted"><span>第 1 块</span><span>第 12 块</span></div></div></section>
+ </div><div class="stack"><section class="card">${cardHead('最近任务反馈','cpu',badge('SONIC → MuJoCo','purple'))}
+ <div class="card-body"><div class="execution-block"><div class="big" data-text="rtc-state"></div><p class="help" style="overflow-wrap:anywhere" data-text="rtc-peer"></p><p class="help" data-text="rtc-detail"></p></div>
+ <div class="metric-grid"><div class="metric"><b data-text="steps">0</b><small>反馈帧数</small></div><div class="metric"><b data-text="latency">--</b><small>请求 / ms</small></div><div class="metric"><b data-text="frequency">--</b><small>执行 / Hz</small></div></div>
+ ${[['动作块','rtc-count'],['模型计算 / ms','rtc-ms'],['当前帧最大误差 / rad','rtc-error'],['累计限幅关节次数','rtc-clips'],['输入视角','rtc-views'],['请求 ID','rtc-id']].map(([label,key])=>`<div class="kv"><span>${label}</span><strong data-text="${key}">--</strong></div>`).join('')}
+ <p class="help">64 维 motion token 经 SONIC ONNX 解码后驱动 29 个仿真关节。双手各 7 维仅校验数据。不会向 G1 发送动作。</p></div></section>
+ <section class="card">${cardHead('现场相机 · 仅监看','scan-eye')}<div class="card-body">${camerasHTML()}</div></section></div></div>`;
+}
+function updateRTC(m){
+ const bars=$('[data-rtc-bars]');if(!bars)return;
+ const mock=app.config.rtcProvider==='mock',remote=app.config.rtcLocation==='remote';
+ const host=$('[data-config=rtcHost]'),port=$('[data-config=rtcPort]');
+ $('[data-config=rtcLocation]').disabled=mock;
+ host.disabled=mock||!remote;
+ if(document.activeElement!==host)host.value=mock?'':remote?(app.config.rtcHost||''):'127.0.0.1';
+ host.placeholder=mock?'选择 GR00T 后设置':'例如 gpu.lab 或 10.0.0.9';
+ port.disabled=mock;
+ port.placeholder=mock?'不使用端口':String(m.default_port||'请填写端口');
+ bindText('rtc-auth',mock?'选择 GR00T 可使用本地或远程推理服务。':remote?'4070 需在 RS_RTC_ALLOWED_TARGETS 中授权目标 IPv4:端口。主机名必须唯一解析到该地址。':'本地指 4070 工作站。地址固定为回环，可修改端口。');
+ bindText('rtc-source',mock?'模拟策略仅验证通信和时序，不理解指令。':'检查连接仅握手。运行时向选定服务发送任务、分组状态及合成或录制图像，现场相机只用于监看。');
+ bindText('rtc-state',rtcResult(m));
+ bindText('rtc-peer',m.host?[m.location==='remote'?'远程':'本地',m.host+':'+m.port,m.resolved_ip!==m.host?m.resolved_ip:'',m.model_id].filter(Boolean).join(' · '):m.mock?'内置模拟 · 无模型权重':'');
+ const changed=m.provider && (m.provider!==app.config.rtcProvider || (!mock && (m.location!==app.config.rtcLocation || m.port!==Number(app.config.rtcPort||m.default_port) || (remote&&m.host!==(app.config.rtcHost||'').trim().toLowerCase()))));
+ bindText('rtc-detail',(changed?'当前表单目标已更改，以下为上次目标的反馈。':'')+(m.message || (m.run?`${m.source==='replay'?'录制片段':'合成观测'} · ${m.steps?'已收到仿真反馈':'等待首个动作块'}`:m.busy?'正在加载依赖并核验目标':'连接检查结果仅适用于上次目标，更改配置后请重新检查。')));
+ bindText('rtc-count',`${m.chunks||0} / 12`);bindText('rtc-ms',m.model_ms??'--');
+ bindText('rtc-error',m.error_rad??'--');bindText('rtc-clips',m.clipped??'--');
+ bindText('rtc-views',m.views?.length??'--');bindText('rtc-id',m.request_id?.slice(0,12)??'--');
+ $('[data-rtc-reason]').textContent=reasonFor('inference','start')||'仅运行独立仿真，不需要申请控制权';
+ bars.innerHTML=(m.latencies_ms||[]).slice(0,12).map((ms,i)=>{
+  const h=finite(ms)?Math.min(ms*.55,100):0;
+  return `<rect x="${i*40+6}" width="28" y="${100-h}" height="${h}" rx="3" fill="#4084ed"><title>${esc(ms)} ms</title></rect>`;
+ }).join('');
+}
+function inferenceView(){if(!app.preview)return rtcView();return `<div class="inference-layout"><div class="stack"><section class="card">${cardHead('现场观测','scan-eye',badge('3 路相机','blue'))}<div class="card-body">${camerasHTML()}<div class="pipeline"><span class="pipeline-box">三路图像 + 机器人状态</span>${icon('arrow-right')}<span class="pipeline-box">任务模型</span>${icon('arrow-right')}<span class="pipeline-box">动作适配</span>${icon('arrow-right')}<span class="pipeline-box">SONIC → G1</span></div></div></section><section class="card">${cardHead('任务模型','sparkles',`<span data-model-badge>${badge('未连接')}</span>`)}<div class="card-body"><div class="section-label"><span>01</span> 仅界面预演 · 不连接推理机</div><div class="fields"><label class="field">动作协议<select data-config="protocol"><option value="named-joint-rad-v1">具名关节 · rad</option><option value="body-command-v1">SONIC 身体指令</option><option value="custom-adapter-v1">自定义动作适配器</option></select></label>${field('期望执行频率（Hz）','hz','number','min="1" max="200" step="1"')}</div><div class="row between section-gap"><span class="help" style="margin:0">协议、维度和单位由执行端握手校验</span><div class="row">${commandButton('inference','disconnect','断开','sm')}${commandButton('inference','connect',icon('plug')+'模拟连接','soft sm')}</div></div><div class="divider"></div><div class="section-label"><span>02</span> 任务指令</div><label class="field"><span class="sr-label">描述机器人需要完成的任务</span><textarea class="model-prompt" data-config="prompt" placeholder="例如：将桌面上的物体放入右侧收纳盒">${esc(app.config.prompt)}</textarea></label><div class="row between section-gap"><label class="check-label"><input type="checkbox" data-config="record" ${app.config.record?'checked':''}> 同时记录推理过程</label><span class="tiny muted">记录能力由后端提供</span></div></div></section><section class="card">${cardHead('动作接口约定','git-compare-arrows',badge('适配器校验','blue'))}<div class="card-body"><div class="contract-line"><span>输入</span><b>camera × 3 + named state + task</b></div><div class="contract-line"><span>输出</span><b>具名关节 / 身体指令 → 适配器</b></div><div class="contract-line"><span>全身执行</span><b>SONIC 策略 → G1 · 29 DOF</b></div><div class="contract-line"><span>握手结果</span><b data-text="adapter-status">待校验</b></div><div class="contract-line"><span>输出维度 / 单位 / 频率</span><b data-text="adapter-schema">-- / -- / --</b></div><p class="help">执行端需核对动作语义、关节名称、单位、频率与限幅，并确认控制权后开放运行。</p></div></section></div><div class="stack"><section class="card">${cardHead('任务执行','play',`<span data-inference-badge>${badge('待准备')}</span>`)}<div class="card-body"><div class="execution-block"><div class="row between"><span class="tiny muted">TASK MODEL</span><span class="dot" data-model-dot></span></div><div class="big" data-text="model-state">未连接 <small>任务模型</small></div><p class="help" data-text="model-detail">连接模型并取得任务控制权后开始</p></div><div class="metric-grid"><div class="metric"><b data-text="steps">0</b><small>执行步数</small></div><div class="metric"><b data-text="latency">--</b><small>延迟 / ms</small></div><div class="metric"><b data-text="frequency">--</b><small>反馈 / Hz</small></div></div><div class="row">${commandButton('inference','start',icon('play')+'开始推理','primary full')}${commandButton('inference','stop',icon('square')+'停止','full')}</div><p class="help" data-infer-reason>等待执行端就绪</p></div></section><section class="card">${cardHead('SONIC 全身执行','cpu',badge('LOWER LAYER','purple'))}<div class="card-body"><div class="kv"><span>控制器</span><strong data-text="controller">未接入</strong></div><div class="kv"><span>机器人反馈</span><strong data-text="feedback">未连接</strong></div><div class="kv"><span>身体关节</span><strong data-text="joint-count">-- / 29</strong></div><div class="kv"><span>控制源</span><strong data-text="owner">未接管</strong></div><div class="kv"><span>执行模式</span><strong data-text="robot-mode">OFF</strong></div><div class="divider"></div>${commandButton('robot','claim',icon('shield-check')+'申请任务模型控制权','soft full',{owner:'task-model'})}<div class="row between" style="margin-top:10px"><a href="#startup" class="tiny">前往自检与启动 →</a><a href="#body" class="tiny">查看全身关节 →</a></div></div></section><section class="card">${cardHead('最近事件','activity',`<button class="btn text sm" data-action="events">全部事件</button>`)}<div class="card-body" data-events-mini>${empty('等待执行端事件','activity')}</div></section></div></div>`;}
 function empty(message,ico='inbox'){return `<div class="empty">${icon(ico)}${esc(message)}</div>`;}
 function summaryCard(ico,label,value,unit=''){return `<div class="card summary"><div class="summary-icon">${icon(ico)}</div><div><b>${value}<span class="unit">${unit}</span></b><small>${label}</small></div></div>`;}
 function startupView(){return `<div class="summary-strip">${summaryCard('list-checks','检查通过',textBinding('check-count'),'项')}${summaryCard('camera','相机画面',textBinding('camera-count'),'/ 3')}${summaryCard('person-standing','关节反馈',textBinding('joint-count-small'),'/ 29')}${summaryCard('shield','控制源',textBinding('owner-short'))}</div><section class="card">${cardHead('启动向导','route',`<span data-deployment-badge>${badge('等待自检')}</span>`)}<div class="card-body"><div class="stage-list" data-stages></div><div class="row wrap section-gap">${commandButton('self_check','run',icon('list-checks')+'重新自检','')}${commandButton('deployment','prepare',icon('play')+'按步骤准备 SONIC','primary',{allow_motion:false})}${commandButton('deployment','cancel','取消准备','')}<span class="tiny muted" data-text="job-message">准备过程不申请运动控制权</span></div><p class="help">向导准备容器、PC Service 和只读订阅，不启动运动控制。设备未连接时显示等待设备，接入后可重新检查。</p><details class="section-gap"><summary>查看准备日志</summary><pre class="runtime-log" data-deployment-log>尚无准备任务</pre></details></div></section>
@@ -149,6 +207,11 @@ function bindText(key,value){$$('[data-text="'+key+'"]').forEach(el=>{el.textCon
 function reasonFor(scope,action,payload={}){
  let reason=api.can(scope,action,payload);if(reason)return reason;
  const s=app.snapshot;
+ if(scope==='inference'&&!app.preview){
+  if(action==='stop')return s.model.busy?'':'没有运行中的 RTC 任务';
+  if(s.model.busy)return '等待当前任务结束';
+  try{rtcPayload(app.config,action,s.model);}catch(error){return error.message;}
+ }
  if(scope==='inference'&&action==='start'&&!app.config.prompt.trim())return '请先填写任务指令';
  if(scope==='inference'&&action==='start'&&s.model.state==='running')return '任务推理已经运行';
  if(scope==='inference'&&action==='stop'&&s.model.state!=='running')return '当前没有运行中的推理';
@@ -172,7 +235,7 @@ function reasonFor(scope,action,payload={}){
 function update(){
  const s=app.snapshot, r=s.robot, robotOK=r.connected&&fresh(r), joints=namedJointValues(s,profile), b=batteryReading(s);
  const sonic=s.sonic||{},feedback=sonic.feedback||{},sonicActive=s.active_task?.kind==='sonic'||(sonic.run_id&&!sonic.stop_confirmed&&sonic.process_running);
- const stopButton=$('.stop-button');if(stopButton){stopButton.lastChild.textContent=app.preview?'停止任务':sonicActive?'停止 SONIC':s.robot.owner==='manual'?'停止调试':['pending','running'].includes(s.deployment.state)?'取消准备':'停止采集';stopButton.title=app.preview?'本地预演停止':'停止本工作台准备、采集、手动调试及托管SONIC；不接管外部控制器或代替硬件急停';}
+ const stopButton=$('.stop-button');if(stopButton){stopButton.lastChild.textContent=app.preview?'停止任务':s.model.busy?'停止仿真':sonicActive?'停止 SONIC':s.robot.owner==='manual'?'停止调试':['pending','running'].includes(s.deployment.state)?'取消准备':'停止采集';stopButton.title=app.preview?'本地预演停止':'停止本工作台准备、采集、手动调试及托管SONIC；不接管外部控制器或代替硬件急停';}
  const cams=(s.cameras||[]).filter(c=>c.state==='streaming'&&fresh(c));
  $$('[data-mode]').forEach(el=>el.value=app.mode);
  $$('[data-teleop-mode]').forEach(el=>el.disabled=app.busy);
@@ -202,7 +265,7 @@ function update(){
  bindText('camera-ros-topics',cameraSource?.kind==='ros2'?Object.entries(cameraSource.topics||{}).map(([id,row])=>`${CAMERAS.find(c=>c.id===id)?.label||id}：${row.topic}`).join(' · '):'');
  bindText('camera-count',cams.length);bindText('check-count',(s.checks||[]).filter(c=>c.status==='passed').length);
  bindText('updated',clock(s.observed_at));
- const modelState=statusLabel(s.model.state);
+ const modelState=statusLabel(s.model.state);updateRTC(s.model);
  bindText('model-state',modelState);bindText('model-detail',s.model.state==='running'?'任务动作经适配器交由 SONIC 执行':s.model.connected?'模型已连接，等待任务与控制权就绪':'连接模型并取得任务控制权后开始');
  bindText('adapter-status',s.model.adapter?.validated?'已通过执行端校验':'待执行端校验');bindText('adapter-schema',s.model.adapter?.validated?`${s.model.adapter.dimension??'--'} / ${s.model.adapter.unit??'--'} / ${s.model.adapter.frequency_hz??'--'} Hz`:'-- / -- / --');
  bindText('steps',s.model.steps??0);bindText('latency',finite(s.model.latency_ms)?Math.round(s.model.latency_ms):'--');bindText('frequency',finite(s.model.frequency_hz)?s.model.frequency_hz.toFixed(0):'--');
@@ -391,11 +454,12 @@ function selectFlow(item,kind='node'){
 async function runCommand(scope,action,payload={}){
  if(app.busy&&scope!=='safety')return;
  const reason=reasonFor(scope,action,payload);if(reason){toast(reason,'danger');return;}
- if(scope==='inference'){
+ if(scope==='inference'&&!app.preview){
+  payload=rtcPayload(app.config,action,app.snapshot.model);
+ }else if(scope==='inference'){
   if(['connect','start'].includes(action)){
-   if(!app.preview){const url=safeMediaURL(app.config.endpoint);if(!url)throw new Error('请填写有效的模型 HTTP(S) 服务地址');if(!app.config.model.trim())throw new Error('请填写模型标识');}
    if(!Number.isInteger(Number(app.config.hz))||Number(app.config.hz)<1||Number(app.config.hz)>200)throw new Error('执行频率应为 1～200 的整数');
-   payload={...payload,endpoint:app.config.endpoint,model_id:app.config.model,action_schema:app.config.protocol,frequency_hz:Number(app.config.hz),task:app.config.prompt.trim(),record:app.config.record};
+   payload={...payload,action_schema:app.config.protocol,frequency_hz:Number(app.config.hz),task:app.config.prompt.trim(),record:app.config.record};
   }
  }
  if(scope==='collection'&&['prepare','start'].includes(action)){
@@ -519,6 +583,7 @@ function handleInput(event){
 }
 async function switchMode(mode){
  if(!['sim','real'].includes(mode)||mode===app.mode)return;
+ if(app.snapshot.model?.busy){toast('请先停止 RTC 仿真','danger');update();return;}
  if(app.busy){$$('[data-mode]').forEach(el=>el.value=app.mode);return;}
  if(app.preview)await api.runtime.command('safety','stop');
  app.liveManual=false;app.leaseToken=null;manualPending=false;app.mode=mode;api.mode=mode;api.v1Unavailable=false;

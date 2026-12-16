@@ -113,6 +113,8 @@ class Worker:
                 if any(value is None for value in rows):
                     raise ValueError("字段含空值，需要先修复：" + name)
                 dtype = spec.get("dtype")
+                if name in required - {"timestamp"} and (dtype!="int64" or any(type(x) is not int for x in rows)):
+                    raise ValueError(f"片段 {record['episode']['episode_index']} 的 {name} 必须是整数")
                 if dtype == "string":
                     if not all(isinstance(value, str) for value in rows):
                         raise ValueError("不支持的字符串数组：" + name)
@@ -128,6 +130,9 @@ class Worker:
                     shape = tuple(spec.get("shape", []))
                     if array.shape[1:] != shape and not (array.ndim == 1 and shape in {(), (1,)}):
                         raise ValueError("字段维度与声明不一致：" + name)
+                if array.dtype.kind == "f" and not np.isfinite(array).all():
+                    row, *component = np.argwhere(~np.isfinite(array))[0].tolist()
+                    raise ValueError(f"片段 {record['episode']['episode_index']} 帧 {offset+row} {name}{component} 非有限数值")
                 values[name] = array
             stamps = np.asarray(values["timestamp"]).reshape(-1)
             if not np.isfinite(stamps).all() or np.any(np.diff(stamps) <= 0) or (last_time is not None and stamps[0] <= last_time):
@@ -137,6 +142,17 @@ class Worker:
                 raise ValueError("Parquet 片段编号不一致")
             if not np.array_equal(np.asarray(values["frame_index"]).reshape(-1), np.arange(offset, offset + len(stamps))):
                 raise ValueError("帧索引不连续")
+            for key in ("index", "task_index", "episode_index", "frame_index", "timestamp"):
+                if values[key].shape != (len(rows),):
+                    raise ValueError(f"{key} 必须是逐帧标量")
+            base = record["first_index"] + offset
+            for name, valid in [
+                ("index", values["index"] == np.arange(base, base+len(stamps))),
+                ("task_index", np.isin(values["task_index"], list(record["task_ids"]))),
+            ]:
+                if not valid.all():
+                    pos = int(np.flatnonzero(~valid)[0])
+                    raise ValueError(f"片段 {record['episode']['episode_index']} 帧 {offset+pos} {name} 无效: {values[name][pos]}")
             yield offset, values
             offset += len(stamps)
             self.heartbeat("校验并写入数值帧")
@@ -158,6 +174,7 @@ class Worker:
                 self.heartbeat("内嵌原始 MP4 · " + path.parent.name)
 
     def rgb_video(self, group, path, count, width, height):
+        digest = hashlib.sha256()
         pixels = width * height * 3
         dataset = group.create_dataset("rgb", shape=(count, height, width, 3), dtype="uint8",
                                        chunks=(1, height, width, 3), compression="gzip", compression_opts=1)
@@ -171,8 +188,10 @@ class Worker:
                 frame = process.stdout.read(pixels)
                 if len(frame) != pixels:
                     raise ValueError("RGB 视频帧解码提前结束")
+                digest.update(frame)
                 dataset[index] = np.frombuffer(frame, dtype=np.uint8).reshape(height, width, 3)
                 self.heartbeat(f"解码 RGB · {path.parent.name} · {index + 1}/{count} 帧")
+            dataset.attrs["rgb_sha256"] = digest.hexdigest()
             if process.stdout.read(1):
                 raise ValueError("RGB 视频含多余帧")
             if process.wait(timeout=30) != 0:
@@ -225,6 +244,53 @@ class Worker:
                 else:
                     self.embedded_video(group, path)
 
+    def verify_episode(self, record, info):
+        """Read back the finished episode while it is still marked incomplete."""
+        if self.request["format"] == "hdf5":
+            path = self.output / "episodes" / f"episode_{record['episode']['episode_index']:06d}.hdf5"
+            with h5py.File(path, "r") as result:
+                for offset, values in self.numeric_batches(record, info):
+                    for key, expected in values.items():
+                        ds = result["frames"][key]
+                        reader = ds.asstr() if expected.dtype.kind == "O" else ds
+                        if ds.dtype != expected.dtype or not np.array_equal(reader[offset:offset+len(expected)], expected):
+                            raise ValueError(f"回读不一致: {path.name} {key} {offset}")
+                for key, src in record["videos"].items():
+                    group = result["videos"][key]
+                    if "encoded_mp4" in group:
+                        self.verify_bytes(src, group["encoded_mp4"])
+                    else:
+                        if group["rgb"].shape[0] != record["episode"]["length"]:
+                            raise ValueError(f"RGB 帧数不匹配: {key}")
+                        digest = hashlib.sha256()
+                        for i in range(len(group["rgb"])):
+                            self.check()
+                            digest.update(group["rgb"][i])
+                        if digest.hexdigest() != group["rgb"].attrs["rgb_sha256"]:
+                            raise ValueError(f"RGB 帧内容或顺序不匹配: {key}")
+        else:
+            for src in [record["parquet"], *record["videos"].values()]:
+                self.verify_bytes(src, self.output / src.relative_to(self.source))
+
+    def verify_bytes(self, src, target):
+        digest = hashlib.sha256()
+        other = hashlib.sha256()
+        with src.open("rb") as file:
+            while chunk := file.read(1024 * 1024):
+                self.check()
+                digest.update(chunk)
+        if isinstance(target, Path):
+            with target.open("rb") as file:
+                while chunk := file.read(1024 * 1024):
+                    self.check()
+                    other.update(chunk)
+        else:
+            for start in range(0, len(target), 1024 * 1024):
+                self.check()
+                other.update(target[start:start+1024*1024])
+        if digest.digest() != other.digest():
+            raise ValueError(f"回读字节不一致: {src.name}")
+
     def run(self):
         try:
             self.update("重新校验来源文件", 1, state="running")
@@ -241,6 +307,7 @@ class Worker:
                 if path.is_file() and path.suffix in {".json", ".jsonl"}:
                     path = child_path(self.source, str(path.relative_to(self.source)))
                     self.copy(path, self.output / path.relative_to(self.source))
+                    self.verify_bytes(path, self.output / path.relative_to(self.source))
             for position, record in enumerate(records):
                 self.check()
                 self.update(f"转换片段 {position + 1}/{len(records)}", 5 + 90 * position / len(records), episodes_done=position)
@@ -253,6 +320,7 @@ class Worker:
                     for _key, path in record["videos"].items():
                         self.probe(path, record["episode"]["length"], info["features"][_key])
                         self.copy(path, self.output / path.relative_to(self.source))
+                self.verify_episode(record, info)
                 self.update(f"已完成 {position + 1}/{len(records)} 段", 5 + 90 * (position + 1) / len(records),
                             episodes_done=position + 1)
             final = inspect_source(self.source, self.request["dataset"])

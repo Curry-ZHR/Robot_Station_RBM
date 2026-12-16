@@ -1,11 +1,11 @@
 # Robot Station 统一工作台与后端接入
 
-更新：2026-10-20，Asia/Shanghai。当前开发范围为用户确认的 ①状态/自检、②SONIC 软件启动管理、③数据回放、④采集任务管理；连接诊断、独立SDK适配和服务停止的最新状态见主handoff。任务模型推理与状态机后台执行按用户要求留到真机采集之后。
+更新于 2026-12-16。推理网页支持 [RTC 隔离仿真](rtc.md)。采集、回放与真机接入状态见主交接文档。
 
 ## 接续入口与运行
 
 - 项目交接：[HANDOFF.md](../HANDOFF.md)，以最上方最新阶段为准。
-- [OpenAPI 3.1 接口规范](../apps/contracts/console-v1.openapi.json)，当前版本 1.7.0，36 个路径、45 个数据结构；[生成器](../apps/contracts/build_contract.py)。各命令的 `x-implementation` 明确已实现和保留部分。
+- [OpenAPI 3.1 接口规范](../apps/contracts/console-v1.openapi.json)，当前版本 1.11.0，37 个路径、54 个数据结构；[生成器](../apps/contracts/build_contract.py)。各命令的 `x-implementation` 明确已实现和保留部分。
 - 4070 主目录 `/home/harry/workspace/robot_station`；SONIC 在同级 `/home/harry/workspace/sonic_deploy`。
 - 固定网页入口 `http://192.168.123.100:9999/`；Mac 当前转发入口 `http://127.0.0.1:12947/`。
 - 当前统一入口：在 Robot Station 根目录使用 `./run.sh`、`./run.sh status`、`./run.sh logs`、`./stop.sh`；`apps` 参数保留为兼容别名。旧 ROS 启动器已迁为 `run_legacy_ros.sh`，不用于 G1 日常启停。首次下载和预览见根 [README](../README.md)。
@@ -183,4 +183,4 @@ cd apps
 
 真实官方导出器的闭环测试文件为 `apps/tests/test_collection_pipeline.py`：仅使用 /tmp、临时 loopback 发布端和合成 PICO/机器人输入，核对三路视频、保存/舍弃、Web 重启恢复、断流、软件停止、Parquet 关节读取和 HDF5 转换。它不连接物理 DDS 或启动机器人，不能替代现场采集验收。最新结果和证据位置记录在 HANDOFF 最新节。
 
-⑤任务模型动作适配/推理与⑥后台状态机执行按用户要求继续保留接口，现场连接并取得真实采集数据后再做。
+⑤任务推理已接入 [RTC 隔离仿真](rtc.md)。真机推理和⑥后台状态机执行尚未开放。

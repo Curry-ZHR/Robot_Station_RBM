@@ -165,3 +165,43 @@ test('managed SONIC start and stop use backend ownership gates, not robot-connec
  const normalized=normalizeSnapshot({...s,sonic:{phase:'waiting_input',feedback:{control_index:0,valid:false}},pico:{ready:false}});
  assert.equal(normalized.sonic.phase,'waiting_input');assert.equal(normalized.sonic.feedback.valid,false);assert.equal(normalized.pico.ready,false);
 });
+
+test('isolated RTC bypasses device freshness only in sim and retains capability and session checks',()=>{
+ const s=live();s.robot.connected=false;s.model.isolated=true;s.mode='sim';
+ assert.equal(commandAvailability(s,'inference.start'),'');
+ s.mode='real';assert.notEqual(commandAvailability(s,'inference.start'),'');
+ s.mode='sim';s.interlocks.can_infer=false;assert.notEqual(commandAvailability(s,'inference.start'),'');
+ s.interlocks.can_infer=true;s.access={authorized:false};assert.notEqual(commandAvailability(s,'inference.start'),'');
+});
+
+import {rtcPayload, rtcResult} from '../static/rtc-form.js';
+const rtcModel={supports_targets:true,remote_allowed:true,remote_configured:true,default_port:5551};
+test('production console sends target and prompt to the v1 inference command',async()=>{
+ let request;
+ const api=new ConsoleAPI({profile,fetchImpl:async(path,options)=>{
+   request={path,body:JSON.parse(options.body)};
+   return {ok:true,json:async()=>({ok:true})};
+ }});
+ api.snapshot={backend_connected:true,source:'live',mode:'sim',model:{isolated:true},capabilities:{commands:['inference.start']},interlocks:{can_infer:true}};
+ const config={rtcProvider:'groot',rtcLocation:'remote',rtcHost:' GPU.lab ',rtcPort:'6001',prompt:'  拿积木  ',rtcDataset:'demo',rtcEpisode:'3'};
+ const payload=rtcPayload(config,'start',rtcModel);
+ await api.command('inference','start',payload);
+ assert.equal(request.path,'/api/v1/console/inference/commands');
+ assert.deepEqual(request.body.payload,{provider:'groot',action_schema:'sonic-rtc-v1',location:'remote',host:'gpu.lab',port:6001,task:'拿积木',dataset:'demo',episode:3});
+ assert.deepEqual(rtcPayload(config,'connect',rtcModel),{provider:'groot',action_schema:'sonic-rtc-v1',location:'remote',host:'gpu.lab',port:6001});
+});
+test('legacy config, mock isolation and cancellation',()=>{
+ assert.deepEqual(rtcPayload({rtcProvider:'groot'},'connect',rtcModel),{provider:'groot',action_schema:'sonic-rtc-v1',location:'local',host:'127.0.0.1',port:5551});
+ assert.deepEqual(rtcPayload({rtcLocation:'remote',rtcPort:'bad'},'connect',{}),{provider:'mock',action_schema:'sonic-rtc-v1'});
+ assert.deepEqual(rtcPayload({rtcProvider:'groot',rtcPort:'bad'},'stop',{}),{});
+ assert.match(rtcResult({mock:true,state:'completed'}),/模拟策略/);
+ assert.match(rtcResult({fixture:true,state:'completed'}),/测试服务/);
+ assert.match(rtcResult({state:'ready'}),/握手通过.*已断开/);
+});
+test('target validation is explicit and never falls back to mock',()=>{
+ const config={rtcProvider:'groot',rtcLocation:'remote',rtcHost:'gpu.lab',prompt:'pick'};
+ for(const changes of [{rtcPort:'0'},{rtcPort:'65536'},{rtcPort:'1e2'},{rtcHost:'127.0.0.1'},{rtcHost:'http://gpu'},{rtcHost:''},{prompt:' '}])
+   assert.throws(()=>rtcPayload({...config,...changes},'start',rtcModel));
+ assert.throws(()=>rtcPayload(config,'connect',{...rtcModel,remote_allowed:false}),/RS_RTC_ALLOWED_TARGETS/);
+ assert.throws(()=>rtcPayload(config,'connect',{...rtcModel,remote_configured:false}),/RS_RTC_TOKEN/);
+});

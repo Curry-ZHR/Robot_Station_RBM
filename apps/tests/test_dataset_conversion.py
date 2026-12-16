@@ -48,9 +48,15 @@ class ConversionTests(unittest.TestCase):
         (source / "meta/episodes.jsonl").write_text("\n".join(json.dumps({"episode_index": i, "length": 8, "tasks": ["合成验证"]}, ensure_ascii=False) for i in range(2)))
         (source / "meta/tasks.jsonl").write_text('{"task_index":0,"task":"合成验证"}\n', encoding="utf-8")
         (source / "meta/modality.json").write_text('{"state":{},"action":{},"video":{},"annotation":{}}')
-        clip = cls.fixture_root / "synthetic.mp4"
-        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:size=16x16:rate=4", "-frames:v", "8",
-                        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)], check=True)
+        clips = {}
+        for channel, name in enumerate(["head","left_wrist","right_wrist"]):
+            clip = cls.fixture_root / (name+".mp4")
+            frames = np.zeros((8,16,16,3),dtype=np.uint8)
+            frames[...,channel] = np.arange(8)[:,None,None]*24+60
+            subprocess.run(["ffmpeg","-v","error","-f","rawvideo","-pix_fmt","rgb24","-s","16x16",
+                            "-r","4","-i","pipe:0","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],
+                            input=frames.tobytes(),check=True)
+            clips[name] = clip
         cls.expected = np.arange(8 * 43, dtype=np.float32).reshape(8, 43) / 100
         for i in range(2):
             values = {"observation.state": cls.expected.tolist(), "action.wbc": (cls.expected * .5).tolist(),
@@ -64,7 +70,7 @@ class ConversionTests(unittest.TestCase):
             for camera in ["head", "left_wrist", "right_wrist"]:
                 target = source / f"videos/chunk-000/observation.images.{camera}/episode_{i:06d}.mp4"
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(clip, target)
+                shutil.copy2(clips[camera], target)
         cls.template = source
 
     def setUp(self):
@@ -130,8 +136,9 @@ class ConversionTests(unittest.TestCase):
             for camera in ["head", "left_wrist", "right_wrist"]:
                 images = data[f"videos/observation.images.{camera}/rgb"][:]
                 self.assertEqual(images.shape, (8, 16, 16, 3))
-                self.assertGreater(images[0, 0, 0, 2], 200)
-                self.assertLess(images[0, 0, 0, 0], 10)
+                channel = ["head","left_wrist","right_wrist"].index(camera)
+                self.assertTrue((images[:,0,0].argmax(axis=1)==channel).all())
+                self.assertTrue((np.diff(images[:,0,0,channel].astype(int))>0).all())
 
     def test_lerobot_exports_byte_identical_data_video_metadata_and_discard_flags(self):
         before = self.hashes(self.source)
@@ -195,6 +202,27 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(job["state"], "failed")
         self.assertEqual(self.hashes(self.source), before)
         self.assertTrue((Path(job["output"]) / ".incomplete").exists())
+
+    def test_reject_bad_values_before_publish(self):
+        path = self.source / "data/chunk-000/episode_000001.parquet"
+        original = pq.read_table(path)
+        cases = [("observation.state", np.nan), ("action.wbc", np.inf),
+                 ("index", 99), ("task_index", -1), ("task_index", 1), ("timestamp", 0.)]
+        for i, (name, value) in enumerate(cases):
+            with self.subTest(name=name, value=value):
+                data = original.to_pydict()
+                if isinstance(data[name][3], list):
+                    data[name][3][5] = value
+                else:
+                    data[name][3] = value
+                pq.write_table(pa.Table.from_pydict(data), path)
+                before = self.hashes(self.source)
+                job = self.wait(self.manager.create(self.payload(f"bad{i}", ["lerobot_v21","hdf5"][i%2]))["job"])
+                self.assertEqual(job["state"], "failed")
+                if name != "timestamp":
+                    self.assertIn(name, job["message"])
+                self.assertTrue((Path(job["output"]) / ".incomplete").exists())
+                self.assertEqual(before, self.hashes(self.source))
 
     def test_video_frame_mismatch_fails_validation(self):
         path = self.source / "videos/chunk-000/observation.images.head/episode_000000.mp4"

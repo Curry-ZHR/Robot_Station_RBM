@@ -12,6 +12,7 @@ import uuid
 import fcntl
 
 from console_driver import SystemDriver
+from console_inference import Inference
 from console_support import ConsoleError, age, atomic_json, finite, now, read_json
 from console_collection import CollectionManager
 from console_configuration import ConfigurationStore
@@ -57,6 +58,7 @@ class ConsoleRuntime:
         self.configuration = ConfigurationStore(self.driver) if hasattr(self.driver,"directory") else None
         self.poses = PoseStore(self.directory,self.profile)
         self.diagnostics = Diagnostics(self)
+        self.inference = Inference(adapter.repo_root,self.directory)
         self.sonic = SonicControl(self.driver, self.directory, self.profile)
         for job in self.state["jobs"].values():
             if job["state"] in {"running", "pending"}:
@@ -201,6 +203,12 @@ class ConsoleRuntime:
                 services[service].update(stop_allowed=not reason,stop_reason=reason)
             if config["camera_source"] == "ros2":commands.append("services.cameras.stop")
             commands += self.collection_capabilities(mode) + commands_manual
+            rtc = self.inference.status()
+            if mode=="sim" and rtc["installed"]:
+                commands += ["inference."+op for op in ("connect","start","stop","disconnect")]
+            can_infer = mode=="sim" and rtc["installed"] and not (rtc["busy"] or manual_busy or task_busy)
+            infer_reason = ("推理仅开放隔离仿真" if mode!="sim" else "请先安装 RTC 依赖" if not rtc["installed"]
+                            else "请先结束当前任务" if not can_infer else "")
             groups = self.workspace.groups()
             real = [g for g in groups if not g["demo_only"]]
             latest_jobs = [j for j in self.state["jobs"].values() if j["mode"] == mode]
@@ -208,11 +216,12 @@ class ConsoleRuntime:
             return {"ok": True, "snapshot": {"revision": self.state["revision"], "observed_at": now(), "mode": mode, "manual": manual,
                 "capabilities": {"commands": commands, "camera_transports": ["mjpeg"]}, "robot": robot, "battery": battery,
                 "services": services, "sonic": sonic, "cameras": cameras, "camera_source": camera_source, "pico": {**pico, "ready": pico_ready}, "hands": hands,
-                "model": {"connected": False, "state": "disconnected", "steps": 0, "adapter": {"validated": False}},
+                "model": rtc if mode=="sim" else {"connected":False,"state":"disconnected","steps":0,"adapter":{"validated":False}},
+                "api_version":"1.11.0",
                 "collection": {**collection,"control_scope":"recording_only"},
                 "active_task": {"kind":"sonic","owner":"pico","mode":sonic.get("mode")} if managed_active and not collection.get("prepared") else {"kind":"manual","owner":"manual","mode":"real" if self.real_manual.active() else "sim"} if manual_busy else {"kind":"collection","owner":"pico","mode":mode} if collection.get("prepared") else None,
                 "interlocks": {"can_initialize": gate_ready and not task_busy and not manual_busy, "can_claim": gate_ready and not task_busy and not manual_busy and robot["initialized"], "can_apply_pose": gate_ready and manual.get("owner")=="manual" and not task_busy,
-                    "can_infer": False, "can_collect": can_collect, "reasons": {"can_collect": "、".join(reasons) or "采集任务正在处理", "can_infer": "任务模型接入按规划留待真机采集后开发", "can_initialize": manual.get("gate",{}).get("message","设备或任务未就绪"), "can_claim": manual.get("reason") or manual.get("gate",{}).get("message","请先初始化并等待反馈"), "can_apply_pose": manual.get("reason") or manual.get("gate",{}).get("message","请先取得手动控制权")}},
+                    "can_infer": can_infer, "can_collect": can_collect, "reasons": {"can_collect": "、".join(reasons) or "采集任务正在处理", "can_infer": infer_reason, "can_initialize": manual.get("gate",{}).get("message","设备或任务未就绪"), "can_claim": manual.get("reason") or manual.get("gate",{}).get("message","请先初始化并等待反馈"), "can_apply_pose": manual.get("reason") or manual.get("gate",{}).get("message","请先取得手动控制权")}},
                 "checks": checks, "events": copy.deepcopy(self.state["events"]), "deployment": deployment,
                 "groups": groups, "totals": {"datasets": len(real), "episodes": sum(g["retained"] for g in real),
                     "demo_episodes": sum(g["retained"] for g in groups if g["demo_only"])},
@@ -300,6 +309,16 @@ class ConsoleRuntime:
             return copy.deepcopy(result)
 
     def _dispatch(self, scope, action, mode, payload, command_id):
+        if scope == "inference":
+            if mode != "sim":
+                raise ConsoleError("真机推理未开放", 412, "simulation_only")
+            if action in ("start","connect") and self.busy():
+                raise ConsoleError("请先结束控制或采集任务",409,"task_conflict")
+            return self.inference.command(action,payload)
+        if self.inference.active() and ((scope=="robot" and action in ("initialize","claim","apply_pose"))
+                or (scope=="collection" and action in ("prepare","start"))
+                or (scope=="services" and action=="start" and payload.get("service_id")=="controller")):
+            raise ConsoleError("请先结束 RTC 仿真",409,"task_conflict")
         if scope == "self_check" and action == "run":
             if payload.get("read_only") is not True:
                 raise ConsoleError("自检必须 read_only:true")
@@ -371,6 +390,7 @@ class ConsoleRuntime:
                 return self.deployment("prepare", mode, {"allow_motion": False, "service_id": service})
             raise ConsoleError("该服务操作尚未开放；控制器由现场初始化流程管理", 501, "unsupported_service")
         if scope == "safety" and action == "stop":
+            self.inference.stop()
             for flag in self.cancel_flags.values():
                 flag.set()
             self.manual.stop()
@@ -394,7 +414,7 @@ class ConsoleRuntime:
                 result=self.recorder.command(mode,action,payload,command_id)
             self.event("采集操作已提交", action+"；等待导出器确认")
             return result
-        if scope in {"inference", "workflows", "robot"}:
+        if scope in {"workflows", "robot"}:
             raise ConsoleError("此执行能力按规划留待真机接入后开放", 501, "not_implemented")
         raise ConsoleError("未知操作", 400)
 
@@ -517,6 +537,7 @@ class ConsoleRuntime:
             return {"ok": True, "job": result}
 
     def close(self):
+        self.inference.stop()
         try: self.sonic.stop(reason='web backend closing')
         except Exception as exc: print('SONIC shutdown not confirmed:', str(exc), flush=True)
         self.manual.stop()

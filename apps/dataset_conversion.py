@@ -60,10 +60,10 @@ def child_path(root, relative):
 
 def dataset_layout(source):
     info = load_json(child_path(source, "meta/info.json"))
-    if info.get("codebase_version") != "v2.1":
-        raise ConversionError("当前支持 SONIC 原生 LeRobot v2.1；其他版本需要专门适配")
     if not isinstance(info,dict):
         raise ConversionError("info.json 必须是 JSON 对象")
+    if info.get("codebase_version") != "v2.1":
+        raise ConversionError("当前支持 SONIC 原生 LeRobot v2.1；其他版本需要专门适配")
     episodes = json_lines(child_path(source, "meta/episodes.jsonl"))
     features = info.get("features", {})
     if not isinstance(features, dict) or not features or any(not isinstance(feature,dict) for feature in features.values()):
@@ -90,7 +90,17 @@ def dataset_layout(source):
     videos = [key for key, feature in features.items() if feature.get("dtype") == "video"]
     if any(feature.get("dtype") == "image" for feature in features.values()):
         raise ConversionError("当前转换器支持 SONIC 的 MP4 视频布局，内嵌 image 数据需另行适配")
+    tasks = json_lines(child_path(source, "meta/tasks.jsonl"))
+    task_ids = set()
+    for task in tasks:
+        key = task.get("task_index") if isinstance(task, dict) else None
+        if type(key) is not int or key < 0 or key in task_ids or not isinstance(task.get("task"), str):
+            raise ConversionError("tasks.jsonl 任务编号重复、无效或缺少任务文本")
+        task_ids.add(key)
+    if not task_ids:
+        raise ConversionError("缺少有效的任务表")
     records = []
+    first_index = 0
     for episode in episodes:
         index = episode["episode_index"]
         values = {"episode_index": index, "episode_chunk": index // chunks}
@@ -99,7 +109,9 @@ def dataset_layout(source):
             camera_files = {key: child_path(source, info.get("video_path", VIDEO_PATTERN).format(video_key=key, **values)) for key in videos}
         except (KeyError, ValueError, AttributeError) as error:
             raise ConversionError("data_path / video_path 模板无效") from error
-        records.append({"episode": episode, "parquet": parquet, "videos": camera_files})
+        records.append({"episode": episode, "parquet": parquet, "videos": camera_files,
+                        "first_index": first_index, "task_ids": task_ids})
+        first_index += episode["length"]
     return info, records
 
 

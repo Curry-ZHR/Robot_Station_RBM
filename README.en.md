@@ -6,7 +6,7 @@ A browser-based workstation for the **29-degree-of-freedom Unitree G1**. It brin
 
 [Quick preview](#quick-preview-without-a-robot) · [Full deployment](#ubuntu-workstation-deployment) · [Feature status](#features-and-current-status) · [API and development](#api-and-development) · [Documentation](#documentation)
 
-> This is a development release. The web console and offline data pipeline have been verified. Physical robot motion, head camera wiring, and PICO tracking still require on-site acceptance testing. Task-model inference, server-side state-machine execution, and the `.deb` installer are pending. Updated November 16, 2026.
+> This is a development release. The web console and offline data pipeline have been verified. Physical robot motion, head camera wiring, and PICO tracking still require on-site acceptance testing. Trained-model validation, server-side state-machine execution, and the `.deb` installer are pending. Updated December 16, 2026.
 
 ![Robot management and service controls](docs/references/service-lifecycle-20261020/services-restarted.png)
 
@@ -39,7 +39,7 @@ You can also extract the ZIP and run the same Python command from the project ro
 | Data collection | Official SONIC exporter with episode start, save, discard, and session completion | The actual exporter completed an end-to-end run with synthetic inputs. Collection from physical devices still requires acceptance testing. |
 | Data playback | Three video streams, state and action plots, an episode list, and manual ratings | Verified. Automatic recording quality scoring is deferred. |
 | Data conversion | Export from native SONIC LeRobot v2.1 to HDF5, or save a validated LeRobot v2.1 copy | Offline tests are complete. Automatic conversion to LeRobot v3 or an ACT-specific format is outside the current scope. |
-| Inference page | Separate areas for task models and SONIC whole-body control, plus configuration and API contracts | Integration of the task-model service and action execution pipeline is pending. |
+| Inference page | Local or authorized remote GR00T RTC endpoint, synthetic or recorded observations, SONIC decoding and fixed-base MuJoCo feedback | A controlled test peer completed one of the last three cross-host runs. Two runs stopped at the 160 ms deadline. Trained weights and physical execution remain unverified. |
 | State machine | Node and edge editing, validation, JSON import and export, and a local dry run | Server-side node execution is pending. |
 | Persistent operation | `run.sh` and `stop.sh`, a systemd user service, logging, and process recovery | Deployed on the RTX 4070 workstation. A portable `.deb` package still needs to be built and tested. |
 
@@ -160,9 +160,15 @@ The official **SONIC VLA collection pipeline produces LeRobot v2.1** with Parque
 
 [Data collection, playback, and conversion conventions](docs/data_collection_console.md)
 
+## Local and remote GR00T inference
+
+Open `/#inference` in simulation mode on a running workstation. Select GR00T, choose local or remote, enter the endpoint and task, then check the connection. Local means the workstation. The static preview does not contact model servers.
+
+Use the same protected `RS_RTC_TOKEN` on both machines. Set `RS_RTC_MODEL` on the workstation to match the server model ID. For remote use, authorize the exact IPv4 and port in `RS_RTC_ALLOWED_TARGETS` and pass the server's trusted interface address to `apps/rtc_policy.py --bind`. The default is loopback on port 5550. Use a trusted network because the protocol does not encrypt data. See the [deployment guide and test results](docs/rtc.md). Model weights and external runtimes are separate dependencies.
+
 ## API and Development
 
-The console uses **OpenAPI 3.1 and console API 1.7.0**, with 36 paths and 45 schemas. The frontend uses native ES modules and Three.js. The backend uses a Python HTTP server and separate worker processes.
+The console uses **OpenAPI 3.1 and console API 1.11.0**, with 37 paths and 54 schemas. The frontend uses native ES modules and Three.js. The backend uses a Python HTTP server and separate worker processes.
 
 - The API specification and its generator are checked into the repository. [OpenAPI specification](apps/contracts/console-v1.openapi.json) · [Generator](apps/contracts/build_contract.py)
 - The API prefix is `/api/v1/console`. Check capability fields, state snapshots, and `x-implementation` for the supported behavior.

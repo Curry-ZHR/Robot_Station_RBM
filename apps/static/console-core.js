@@ -109,6 +109,7 @@ export function commandAvailability(snapshot, command) {
   if(command==='collection.start'&&snapshot.collection?.busy)return '导出器正在处理上一条操作';
   const gate = CONTROL_INTERLOCKS[command];
   if (gate && snapshot.interlocks?.[gate] !== true) return snapshot.interlocks?.reasons?.[gate] || snapshot.interlocks?.reason || '设备或控制权尚未就绪';
+  if(command==='inference.start'&&snapshot.mode==='sim'&&snapshot.model?.isolated===true)return '';
   if (['robot.initialize', 'inference.start', 'collection.start', 'robot.claim', 'robot.apply_pose'].includes(command) && !(command==='robot.initialize'&&snapshot.mode==='sim') && (!snapshot.robot?.connected || !fresh(snapshot.robot))) return '机器人反馈缺失或已过期';
   if (command === 'robot.apply_pose' && snapshot.robot?.owner !== 'manual') return '请先取得手动调试控制权';
   return '';

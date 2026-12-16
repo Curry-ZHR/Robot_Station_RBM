@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Robot Station Console API",
-    "version": "1.9.0",
-    "description": "Implemented: real host diagnostics, passive DDS/ZMQ/XRoboToolkit readers and managed ROS 2 image bridge, no-motion deployment jobs, recording task management, named Parquet playback and offline conversion. Implemented: connection profiles/restore, bounded ROS diagnostics, named poses and independent fixed-base MuJoCo control with expiring browser leases. Real G1 HG/PR adapter implemented with local commissioning gates, supported-joint-test scope and independent watchdogs; physical calibration pending. Task-model inference and workflow execution remain reserved. Managed SONIC lifecycle now supports loopback simulation and onsite-gated real startup, original PICO start/mode controls, index-based feedback, normal protocol stop and exact process exit confirmation. Legacy stack/record POSTs are disabled. LAN commands require an operator session; browser writes require same-origin and X-Console-CSRF. Model secrets stay server-side."
+    "version": "1.11.0",
+    "description": "Implemented: real host diagnostics, passive DDS/ZMQ/XRoboToolkit readers and managed ROS 2 image bridge, no-motion deployment jobs, recording task management, named Parquet playback and offline conversion. Implemented: connection profiles/restore, bounded ROS diagnostics, named poses and independent fixed-base MuJoCo control with expiring browser leases. Real G1 HG/PR adapter implemented with local commissioning gates, supported-joint-test scope and independent watchdogs; physical calibration pending. Isolated RTC inference in sim only. Real inference and workflow execution remain reserved. Managed SONIC lifecycle now supports loopback simulation and onsite-gated real startup, original PICO start/mode controls, index-based feedback, normal protocol stop and exact process exit confirmation. Legacy stack/record POSTs are disabled. LAN commands require an operator session; browser writes require same-origin and X-Console-CSRF. Model secrets stay server-side."
   },
   "servers": [
     {
@@ -552,7 +552,7 @@
             }
           }
         },
-        "x-implementation": "reserved (501)"
+        "x-implementation": "sim only: isolated sonic-rtc-v1, loopback or authorized remote GR00T, no robot output"
       }
     },
     "/api/v1/console/collection/commands": {
@@ -3070,7 +3070,9 @@
               "connecting",
               "ready",
               "running",
-              "failed"
+              "failed",
+              "stopped",
+              "completed"
             ]
           },
           "steps": {
@@ -3093,6 +3095,126 @@
           },
           "adapter": {
             "$ref": "#/components/schemas/Adapter"
+          },
+          "isolated": {
+            "type": "boolean"
+          },
+          "busy": {
+            "type": "boolean"
+          },
+          "mock": {
+            "type": "boolean"
+          },
+          "model_loaded": {
+            "type": "boolean"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "run": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "remote_configured": {
+            "type": "boolean"
+          },
+          "supports_targets": {
+            "type": "boolean"
+          },
+          "remote_allowed": {
+            "type": "boolean"
+          },
+          "default_port": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "location": {
+            "type": "string",
+            "enum": [
+              "mock",
+              "local",
+              "remote"
+            ]
+          },
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "mock",
+              "groot"
+            ]
+          },
+          "fixture": {
+            "type": "boolean"
+          },
+          "resolved_ip": {
+            "type": "string"
+          },
+          "views": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "latencies_ms": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "model_ms": {
+            "type": "number"
+          },
+          "offset": {
+            "type": "number"
+          },
+          "action_horizon": {
+            "type": "number"
+          },
+          "rtc_overlap_steps": {
+            "type": "number"
+          },
+          "rtc_frozen_steps": {
+            "type": "number"
+          },
+          "rtc_ramp_rate": {
+            "type": "number"
+          },
+          "chunks": {
+            "type": "number"
+          },
+          "clipped": {
+            "type": "number"
+          },
+          "error_rad": {
+            "type": "number"
+          },
+          "peak_error_rad": {
+            "type": "number"
+          },
+          "max_lag_ms": {
+            "type": "number"
+          },
+          "token_peak": {
+            "type": "number"
           }
         },
         "required": [
@@ -3828,6 +3950,9 @@
           },
           "sonic": {
             "$ref": "#/components/schemas/SonicStatus"
+          },
+          "api_version": {
+            "type": "string"
           }
         },
         "required": [
@@ -4380,11 +4505,7 @@
             ]
           },
           "mode": {
-            "type": "string",
-            "enum": [
-              "sim",
-              "real"
-            ]
+            "const": "sim"
           },
           "profile_id": {
             "const": "unitree-g1-29"
@@ -4398,33 +4519,110 @@
           "payload": {
             "type": "object",
             "properties": {
-              "endpoint": {
-                "type": "string"
-              },
-              "model_id": {
-                "type": "string"
-              },
               "action_schema": {
+                "const": "sonic-rtc-v1"
+              },
+              "provider": {
                 "type": "string",
                 "enum": [
-                  "named-joint-rad-v1",
-                  "body-command-v1",
-                  "custom-adapter-v1"
+                  "mock",
+                  "groot"
                 ]
               },
-              "frequency_hz": {
+              "location": {
+                "type": "string",
+                "enum": [
+                  "local",
+                  "remote"
+                ]
+              },
+              "host": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 253
+              },
+              "port": {
                 "type": "integer",
                 "minimum": 1,
-                "maximum": 200
+                "maximum": 65535
               },
               "task": {
+                "type": "string",
+                "maxLength": 512
+              },
+              "dataset": {
                 "type": "string"
               },
-              "record": {
-                "type": "boolean"
+              "episode": {
+                "type": "integer",
+                "minimum": 0
               }
             },
-            "description": "connect/start require model configuration. start additionally requires nonempty task, validated adapter, all observations, controller ready, exclusive task-model ownership; recording requires backend support."
+            "additionalProperties": false,
+            "description": "Sim only. Connect and start require action_schema and provider. Start requires a task. Optional local recording. GR00T defaults to loopback and RS_RTC_PORT or 5550. Remote IPv4 or DNS must match RS_RTC_ALLOWED_TARGETS after resolution. No robot transport.",
+            "allOf": [
+              {
+                "if": {
+                  "required": [
+                    "provider"
+                  ],
+                  "properties": {
+                    "provider": {
+                      "const": "mock"
+                    }
+                  }
+                },
+                "then": {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "location"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "host"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "port"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "location"
+                  ],
+                  "properties": {
+                    "location": {
+                      "const": "remote"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "host"
+                  ]
+                },
+                "else": {
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "enum": [
+                        "127.0.0.1",
+                        "localhost"
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
           }
         },
         "required": [
@@ -4433,6 +4631,52 @@
           "profile_id",
           "expected_revision",
           "payload"
+        ],
+        "if": {
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "start",
+                "connect"
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "payload": {
+              "required": [
+                "action_schema",
+                "provider"
+              ]
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "start"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "payload": {
+                  "required": [
+                    "task"
+                  ],
+                  "properties": {
+                    "task": {
+                      "pattern": "\\S"
+                    }
+                  }
+                }
+              }
+            }
+          }
         ]
       },
       "CollectionCommand": {
