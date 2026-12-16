@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Open only our local service. Never open an arbitrary listener after a port conflict."""
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -22,7 +23,12 @@ for attempt in range(12):
             data = json.loads(response.read(4096))
         if isinstance(data, dict) and data.get("service") == "robot-station-desktop" and data.get("control") is False:
             print("Robot Station Desktop", data["version"], url)
-            sys.exit(0 if sys.argv[1:] else subprocess.call(["xdg-open", url]))
+            if sys.argv[1:]:
+                sys.exit(0)
+            if shutil.which("xdg-open"):
+                sys.exit(subprocess.call(["xdg-open", url]))
+            import webbrowser
+            sys.exit(0 if webbrowser.open(url) else 1)
         break
     except (OSError, ValueError, KeyError):
         time.sleep(.25)

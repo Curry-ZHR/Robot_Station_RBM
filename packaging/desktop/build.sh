@@ -13,7 +13,7 @@ tmp=$(mktemp -d)
 root="$tmp/pkg"
 src="$tmp/source"
 mkdir -p "$root/DEBIAN" "$src"
-git archive "$rev" apps integrations/sonic scripts run.sh stop.sh LICENSE packaging/desktop | tar -xf - -C "$src"
+git archive "$rev" apps integrations/sonic scripts run.sh stop.sh LICENSE packaging/desktop ':(exclude)apps/.gitignore' | tar -xf - -C "$src"
 cd "$src"
 p=packaging/desktop
 version=$(cat "$p/VERSION")
@@ -67,8 +67,8 @@ Priority: optional
 Architecture: amd64
 Maintainer: Robot Station RBM <Curry-ZHR@users.noreply.github.com>
 Homepage: https://github.com/Curry-ZHR/Robot_Station_RBM
-Depends: python3 (>= 3.10), systemd, init-system-helpers, xdg-utils
-Recommends: libnotify-bin
+Depends: python3 (>= 3.10), systemd, init-system-helpers
+Recommends: xdg-utils, libnotify-bin
 Installed-Size: $(du -sk usr lib | awk '{s+=$1} END{print s}')
 Description: Robot Station G1 offline desktop console
  Local diagnostics, browser-based rehearsal and synchronized MP4 review.

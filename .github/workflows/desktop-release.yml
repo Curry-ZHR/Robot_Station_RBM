@@ -1,7 +1,11 @@
 name: Ubuntu desktop release
 on:
   push:
+    branches: [main]
     tags: ['v[0-9]*']
+    paths:
+      - packaging/desktop/**
+      - .github/workflows/desktop-release.yml
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,15 +22,18 @@ jobs:
       - name: Verify version and build
         run: |
           version=$(cat packaging/desktop/VERSION)
-          test "$GITHUB_REF" = "refs/tags/v$version"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF" = "refs/tags/v$version"; fi
           packaging/desktop/build.sh dist
           packaging/desktop/verify.sh dist/*.deb
           node --experimental-default-type=module --test apps/tests/*.test.mjs
       - name: Install, start, stop, downgrade, upgrade and remove on disposable runner
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           packaging/desktop/acceptance.sh dist/*.deb
           (cd dist && sha256sum -c SHA256SUMS)
       - name: Publish versioned assets
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
