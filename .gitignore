@@ -43,3 +43,6 @@ node_modules/
 operation-key
 outputs/
 *.deb
+
+# Local Debian release artifacts
+/dist/

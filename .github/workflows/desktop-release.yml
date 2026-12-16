@@ -19,7 +19,8 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF" = "refs/tags/v$version"; fi
           packaging/desktop/build.sh dist
           packaging/desktop/verify.sh dist/*.deb
-          node --experimental-default-type=module --test apps/tests/*.test.mjs
+          printf '%s\n' '{"type":"module"}' > apps/static/package.json
+          node --test apps/tests/*.test.mjs
       - name: Install, start, stop, downgrade, upgrade and remove on disposable runner
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
